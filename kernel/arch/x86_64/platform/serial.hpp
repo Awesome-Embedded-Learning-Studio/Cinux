@@ -79,7 +79,8 @@ inline void SerialDrain() {
 
 /// Polls one byte in, false when the line is quiet.
 inline bool SerialTryGetChar(char* out) {
-    if ((driver::InB(serial_detail::kCom1Base + serial_detail::kRegLsr) & serial_detail::kLsrDr) == 0) {
+    const auto kStatus = driver::InB(serial_detail::kCom1Base + serial_detail::kRegLsr);
+    if ((kStatus & serial_detail::kLsrDr) == 0) {
         return false;
     }
     *out = static_cast<char>(driver::InB(serial_detail::kCom1Base + serial_detail::kRegData));
@@ -88,7 +89,8 @@ inline bool SerialTryGetChar(char* out) {
 
 /// Whether a byte waits behind the data-ready bit.
 inline bool SerialHasKey() {
-    return (driver::InB(serial_detail::kCom1Base + serial_detail::kRegLsr) & serial_detail::kLsrDr) != 0;
+    const auto kStatus = driver::InB(serial_detail::kCom1Base + serial_detail::kRegLsr);
+    return (kStatus & serial_detail::kLsrDr) != 0;
 }
 
 /**

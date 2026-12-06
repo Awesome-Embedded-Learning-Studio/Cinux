@@ -15,6 +15,8 @@
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::syscall {
+/// Atomically exchange the shared file-creation mask.
+long long HandleUmask(const SyscallFrame& frame);
 
 /**
  * @brief         Does the path answer at all.

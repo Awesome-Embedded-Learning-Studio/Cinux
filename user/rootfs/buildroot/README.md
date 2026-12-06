@@ -80,7 +80,7 @@ Linux 宿主默认构建一个 QEMU 辅助共享库，由仓库启动器通过 `
 
 串口默认通过 `su - cinux` 进入开发用户，HOME 与初始工作目录都是 `/home/cinux`。`run` 由 init 自动以同一用户启动 Vesper，PTY 终端继承相同身份与环境。项目工作区在 `~/Cinux`，系统程序仍放 `/usr/bin` 等目录。
 
-当前账户身份可用于单人开发，但内核尚未完整实现文件权限隔离：路径访问、文件创建属主、umask、chmod 鉴权及 stat 属主信息仍有缺口。镜像里的 UID/GID 元数据得到保留，不代表普通用户已受到完整 Unix 权限约束；多用户隔离需另行补齐和验收。
+2026-12-06 已完成 B7 基础 DAC：ext2/ramfs 创建属主、umask、chmod 鉴权、目录搜索和 open/access 等路径访问控制经过两个开发身份的原生验收，fork/exec 保持身份与 umask。详见 [能力清单](../../../document/todo/abilities.md)。这仍不等于完整 Linux 凭据、ACL/capability 或浏览器沙箱；这些隔离机制需分别实现和验收。
 
 Buildroot 提供基础用户环境；目标机的 GCC/G++、binutils、CMake/Ninja/Make、Python、头文件和运行库由 `prepare.py` 打包本机 x86-64 glibc 开发环境。它复用已有 `toolchain_staging`，不把 Buildroot 的交叉编译器误当成机内原生 GCC。现阶段开发工具并非 Buildroot 交叉构建的可移植发行包；换宿主架构或 libc 需要另配工具链。
 

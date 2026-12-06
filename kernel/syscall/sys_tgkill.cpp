@@ -16,7 +16,10 @@ long long signal_thread(unsigned long long tid, unsigned long long tgid, int num
     long long result = -kEsrch;
     proc::Scheduler::self().with_task(tid, [&](proc::Task& target) {
         if (tgid == 0 || target.tgid == tgid) {
-            result = number == 0 || proc::SendSignal(target, number) ? 0 : -kEinval;
+            const auto*               sender = proc::Scheduler::self().current();
+            const proc::PendingSignal details{
+                .code = -6, .pid = static_cast<unsigned int>(sender->tgid), .uid = sender->uid};
+            result = number == 0 || proc::SendSignal(target, number, &details) ? 0 : -kEinval;
         }
     });
     return result;

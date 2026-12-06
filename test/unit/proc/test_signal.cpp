@@ -1,10 +1,12 @@
+#include <ucontext.h>
+
 #include <sys/mman.h>
 
-#include "framework.hpp"
 #include "cinux/assert.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/shared.hpp"
+#include "framework.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/vma.hpp"
@@ -16,6 +18,12 @@
 #include "kernel/syscall/sys_signal.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "test_assert.hpp"
+
+static_assert(offsetof(cinux::proc::SignalUserContext, registers) ==
+              offsetof(ucontext_t, uc_mcontext.gregs));
+static_assert(offsetof(cinux::proc::SignalUserContext, fpstate) ==
+              offsetof(ucontext_t, uc_mcontext.fpregs));
+static_assert(offsetof(cinux::proc::SignalUserContext, mask) == offsetof(ucontext_t, uc_sigmask));
 
 namespace {
 
@@ -760,4 +768,162 @@ TEST("signal delivery: SA_NODEFER leaves the delivered signal unblocked") {
     world.run();
     ASSERT_TRUE(world.rewrote);
     ASSERT_FALSE(world.alpha.signals->blocked.has(bit_for(kSigInt)));
+}
+
+TEST("signal delivery: siginfo has sender identity and Linux ucontext edits survive sigreturn") {
+    World world(1500);
+    world.body = [](World& site) {
+        auto& action        = site.alpha.signals->actions[kSigUsr1 - 1];
+        action.handler      = kHandlerWord;
+        action.flags        = cinux::syscall::kSaSiginfo;
+        site.alpha.uid      = 123;
+        site.frame.user_rsp = g_fake_rsp;
+        site.frame.rcx      = 0x401234;
+        site.frame.r11      = 0x202;
+        site.frame.rax      = 7;
+        SendSignal(site.alpha, kSigUsr1);
+        site.rewrote = DeliverPendingSignals(site.frame);
+        if (site.frame.rsi == 0 || site.frame.rdx == 0) {
+            site.finish();
+            return;
+        }
+        auto* info    = reinterpret_cast<const unsigned int*>(site.frame.rsi);
+        auto* context = reinterpret_cast<cinux::proc::SignalUserContext*>(site.frame.rdx);
+        site.first_ok = info[0] == kSigUsr1 && info[2] == 0 && info[4] == site.alpha.tgid &&
+                        info[5] == 123 && context->registers[15] == g_fake_rsp &&
+                        context->registers[16] == 0x401234;
+        context->registers[13] = 99;
+        context->mask[0]       = bit_for(kSigUsr2).raw;
+        site.frame.user_rsp += 8;
+        site.second_ok = cinux::syscall::HandleRtSigreturn(site.frame) == 99 &&
+                         site.frame.rax == 99 && site.frame.rcx == 0x401234 &&
+                         site.alpha.signals->blocked.raw == bit_for(kSigUsr2).raw;
+        site.finish();
+    };
+    world.run();
+    ASSERT_TRUE(world.rewrote);
+    ASSERT_TRUE(world.first_ok);
+    ASSERT_TRUE(world.second_ok);
+}
+
+TEST("signal delivery: alternate stack nests and cannot be replaced while executing on it") {
+    World world(1501);
+    world.body = [](World& site) {
+        alignas(16) unsigned char alternate[16384]{};
+        struct Stack {
+            unsigned long long pointer;
+            unsigned           flags, padding;
+            unsigned long long size;
+        };
+        Stack stack{reinterpret_cast<unsigned long long>(alternate), 0, 0, sizeof(alternate)};
+        Stack old{};
+        SyscallFrame call{};
+        call.rdi            = reinterpret_cast<unsigned long long>(&stack);
+        call.rsi            = reinterpret_cast<unsigned long long>(&old);
+        call.user_rsp       = g_fake_rsp;
+        site.first_ok       = cinux::syscall::HandleSigaltstack(call) == 0 && old.flags == 2;
+        auto& action        = site.alpha.signals->actions[kSigUsr1 - 1];
+        action.handler      = kHandlerWord;
+        action.flags        = cinux::syscall::kSaOnstack | cinux::syscall::kSaNodefer;
+        site.frame.user_rsp = g_fake_rsp;
+        SendSignal(site.alpha, kSigUsr1);
+        site.rewrote     = DeliverPendingSignals(site.frame);
+        const auto outer = site.frame.user_rsp;
+        site.second_ok   = cinux::proc::OnSignalStack(site.alpha, outer);
+        call.user_rsp    = outer;
+        call.rdi         = 0;
+        site.second_ok =
+            site.second_ok && cinux::syscall::HandleSigaltstack(call) == 0 && old.flags == 1;
+        call.rdi = reinterpret_cast<unsigned long long>(&stack);
+        site.second_ok =
+            site.second_ok && cinux::syscall::HandleSigaltstack(call) == -cinux::syscall::kEperm;
+        SendSignal(site.alpha, kSigUsr1);
+        site.third_ok = DeliverPendingSignals(site.frame) && site.frame.user_rsp < outer &&
+                        cinux::proc::OnSignalStack(site.alpha, site.frame.user_rsp);
+        site.frame.user_rsp += 8;
+        cinux::syscall::HandleRtSigreturn(site.frame);
+        site.third_ok = site.third_ok && site.frame.user_rsp == outer;
+        site.frame.user_rsp += 8;
+        cinux::syscall::HandleRtSigreturn(site.frame);
+        site.fourth_ok =
+            site.frame.user_rsp == g_fake_rsp && site.alpha.signal_stack.size == sizeof(alternate);
+        stack.flags    = 2;
+        call.user_rsp  = g_fake_rsp;
+        site.fourth_ok = site.fourth_ok && cinux::syscall::HandleSigaltstack(call) == 0 &&
+                         site.alpha.signal_stack.size == 0;
+        site.finish();
+    };
+    world.run();
+    ASSERT_TRUE(world.first_ok);
+    ASSERT_TRUE(world.rewrote);
+    ASSERT_TRUE(world.second_ok);
+    ASSERT_TRUE(world.third_ok);
+    ASSERT_TRUE(world.fourth_ok);
+}
+
+TEST("signal delivery: sigreturn restores the interrupted FPU image and refuses reserved MXCSR") {
+    World world(1502);
+    world.body = [](World& site) {
+        auto& action        = site.alpha.signals->actions[kSigUsr1 - 1];
+        action.handler      = kHandlerWord;
+        site.frame.user_rsp = g_fake_rsp;
+        cinux::arch::SaveFpu(site.alpha.entry_fpu);
+        site.alpha.entry_fpu.words[20] = 0x123456789abcdefULL;
+        site.alpha.fpu_gate_depth      = 1;
+        SendSignal(site.alpha, kSigUsr1);
+        site.rewrote                   = DeliverPendingSignals(site.frame);
+        site.alpha.entry_fpu.words[20] = 0;
+        site.frame.user_rsp += 8;
+        cinux::syscall::HandleRtSigreturn(site.frame);
+        site.first_ok = site.alpha.entry_fpu.words[20] == 0x123456789abcdefULL;
+        SendSignal(site.alpha, kSigUsr1);
+        DeliverPendingSignals(site.frame);
+        auto* image = reinterpret_cast<cinux::proc::SigReturnContext*>(site.frame.user_rsp + 8);
+        image->fpu.words[3] |= 0x80000000ULL;
+        site.frame.user_rsp += 8;
+        cinux::syscall::HandleRtSigreturn(site.frame);
+    };
+    world.run();
+    ASSERT_TRUE(world.rewrote);
+    ASSERT_TRUE(world.first_ok);
+    ASSERT_EQ(world.alpha.exit_code, static_cast<long long>(cinux::syscall::kSigSegv));
+}
+
+TEST("signal delivery: SIGCHLD identifies exited killed stopped and continued children") {
+    World world(1503);
+    world.body = [](World& site) {
+        site.alpha.signals->actions[kSigChld - 1].handler = kHandlerWord;
+        site.alpha.signals->actions[kSigChld - 1].flags   = cinux::syscall::kSaSiginfo;
+        cinux::proc::Task child;
+        child.tgid    = 1234;
+        child.uid     = 456;
+        site.first_ok = true;
+        for (const int code : {1, 2, 5, 6}) {
+            child.state            = code == 5   ? TaskState::kStopped
+                                     : code == 6 ? TaskState::kReady
+                                                 : TaskState::kZombie;
+            child.wait_stop_signal = kSigTstp;
+            child.wait_continued   = code == 6;
+            child.exit_code        = code == 1 ? 77 << 8 : kSigTerm;
+            site.frame.user_rsp    = g_fake_rsp;
+            cinux::proc::SendChildSignal(site.alpha, child);
+            if (!DeliverPendingSignals(site.frame)) {
+                site.first_ok = false;
+                break;
+            }
+            const auto*    info   = reinterpret_cast<const unsigned int*>(site.frame.rsi);
+            const unsigned status = code == 1   ? 77
+                                    : code == 2 ? kSigTerm
+                                    : code == 5 ? kSigTstp
+                                                : kSigCont;
+            site.first_ok         = site.first_ok && info[0] == kSigChld &&
+                                    info[2] == static_cast<unsigned>(code) && info[4] == 1234 &&
+                                    info[5] == 456 && info[6] == status;
+            site.frame.user_rsp += 8;
+            cinux::syscall::HandleRtSigreturn(site.frame);
+        }
+        site.finish();
+    };
+    world.run();
+    ASSERT_TRUE(world.first_ok);
 }

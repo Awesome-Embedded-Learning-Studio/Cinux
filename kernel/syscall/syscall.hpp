@@ -49,12 +49,17 @@ enum class SyscallNr : std::uint16_t {
     kLseek            = 8,    ///< lseek(fd, offset, whence): move one open's shared cursor
     kMmap             = 9,    ///< mmap(hint, len, prot, flags, fd, offset)
     kMprotect         = 10,
-    kMsync            = 26,   ///< msync(addr, len, flags): the write-back promise   ///< mprotect(addr, len, prot)
+    kMsync            = 26,   ///< msync(addr, len, flags): the write-back promise
     kMunmap           = 11,   ///< munmap(addr, len)
     kBrk              = 12,   ///< brk(target): returns the break, not an errno
     kRtSigaction      = 13,   ///< rt_sigaction(sig, act, oact, size): install a handler
     kRtSigprocmask    = 14,   ///< rt_sigprocmask(how, set, oldset, size): move the mask
+    kSigaltstack      = 131,  ///< Install an alternate signal stack.
     kRtSigreturn      = 15,   ///< rt_sigreturn(): the trampoline's way home
+    kPwrite64         = 18,   ///< Positioned write.
+    kTruncate         = 76,   ///< Resize by pathname.
+    kFtruncate        = 77,   ///< Resize by descriptor.
+    kPwritev          = 296,  ///< Positioned vector write.
     kPread64          = 17,   ///< pread64(fd, buf, count, offset): read at a position, cursor still
     kYield            = 24,   ///< cooperative yield to the scheduler
     kShmget           = 29,   ///< Creates or finds a shared segment.
@@ -172,6 +177,7 @@ enum class SyscallNr : std::uint16_t {
 };
 
 /// Linux errno values the handlers can produce.
+inline constexpr int kEacces          = 13;  ///< Discretionary file access was denied.
 inline constexpr int kEperm           = 1;   ///< The caller may not do this to the target.
 inline constexpr int kEnoent          = 2;   ///< No such file or directory.
 inline constexpr int kEsrch           = 3;   ///< No such task.
@@ -207,6 +213,7 @@ inline constexpr int kEprotonosupport = 93;   ///< The protocol word names nothi
 inline constexpr int kEtimedout       = 110;  ///< The wait's own deadline passed.
 inline constexpr int kEsocktnosupport = 94;   ///< The type word names nothing served.
 inline constexpr int kEopnotsupp      = 95;   ///< The operation is not served here.
+inline constexpr int kEloop           = 40;   ///< Too many symbolic links during path resolution.
 inline constexpr int kEafnosupport    = 97;   ///< The address family names nothing served.
 inline constexpr int kEaddrinuse      = 98;   ///< The address already has an owner.
 inline constexpr int kEaddrnotavail   = 99;   ///< The address is not this host's to give.
@@ -267,7 +274,7 @@ inline constexpr unsigned long long kCloneSighand = 0x800;    ///< Share the sig
 inline constexpr unsigned long long kCloneThread  = 0x10000;  ///< Join the maker's thread group.
 /// Share the SysV semaphore undo table. No semaphore implementation
 /// exists yet, so the flag is accepted without a table to share.
-inline constexpr unsigned long long kCloneSysVsem = 0x20000;
+inline constexpr unsigned long long kCloneSysVsem = 0x40000;
 inline constexpr unsigned long long kCloneSetTls  = 0x80000;  ///< Arm the child's thread pointer.
 inline constexpr unsigned long long kCloneParentSetTid =
     0x100000;  ///< Write the child tid for the maker.

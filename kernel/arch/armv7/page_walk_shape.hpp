@@ -193,8 +193,8 @@ inline unsigned long SlotIndex(unsigned long virtual_address, WalkLevel level) {
  * @ingroup       kernel_arch
  */
 inline unsigned long LowBits(unsigned long virtual_address, unsigned char width) {
-    return static_cast<unsigned long>(
-        Entry{static_cast<std::uint32_t>(virtual_address)}.extract(BitRange{.low = 0, .width = width}));
+    const Entry kAddress{static_cast<std::uint32_t>(virtual_address)};
+    return static_cast<unsigned long>(kAddress.extract(BitRange{.low = 0, .width = width}));
 }
 
 /**

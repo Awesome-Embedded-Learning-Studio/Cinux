@@ -62,6 +62,8 @@ cmake -B build -S . -DCINUX_ARCHITECTURE=armv7 -DCINUX_ARM_ROOTFS=/path/to/your.
 
 盘是 ext2 不带特性就能挂，所有启动目标都吃这一份。挂不上的时候先 `tune2fs -l` 看一眼卷上开了哪些 feature。外来 ext2 指过去就填进卷槽，单盘形态照烤。
 
+当前 ext2 写路径不承诺断电安全：元数据回滚只覆盖运行中的操作失败，缓存写回中途断电仍可能留下位图、计数或目录不一致。使用可恢复的镜像副本，异常关机后在宿主离线运行 `e2fsck` 检查与修复；崩溃一致性由后续 ext4/JBD2 路线承担。
+
 <p align="center">
   <img src="assets/README/boot_cli.gif" width="720" alt="从 run 开始：开机日志滚完就是 shell">
 </p>

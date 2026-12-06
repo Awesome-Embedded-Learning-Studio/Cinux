@@ -43,6 +43,9 @@ void guard_spawn_depth(const Task& spawner) {
 
 Task* BuildForkChild(unsigned long long frame_address) {
     const arch::IrqGuard kEntryGuard;
+    // A remote TLB flush temporarily enables interrupts during the clone.
+    // Keep the unfinished child and the saved parent frame on this task.
+    const PreemptGuard       kPreempt;
     const auto&              scheduler = Scheduler::self();
     Task* const              kParent   = scheduler.current();
     cinux::base::safety::Check(kParent != nullptr, "fork outside any task");
@@ -80,6 +83,7 @@ Task* BuildForkChild(unsigned long long frame_address) {
     kBorn->space      = std::move(space);
     kBorn->vmas       = std::move(vmas);
     kBorn->parent     = kParent;
+    kBorn->signal_stack = kParent->signal_stack;
     kBorn->signals    = CloneSignalState(*kParent->signals);
     if (!kBorn->signals.holds()) {
         mm::Pmm::self().free_pages(kStack, kStackOrder);

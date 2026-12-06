@@ -98,7 +98,10 @@ base::Shared<mm::SharedPages> allocate_pages(unsigned long bytes) {
         if (kFrame == base::PhysAddr{}) {
             return {};
         }
-        mm::Pmm::self().retain_frame(kFrame);
+        if (!mm::Pmm::self().retain_frame(kFrame)) {
+            mm::Pmm::self().free_page(kFrame);
+            return {};
+        }
         base::SetBytes(base::PtrAt<void>(mm::DirectMapVirt(kFrame.raw)), 0, arch::page::kSize);
         pages->frames[pages->count++] = kFrame.raw;
     }

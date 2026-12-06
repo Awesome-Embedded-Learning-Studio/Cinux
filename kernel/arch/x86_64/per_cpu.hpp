@@ -62,6 +62,8 @@ struct PerCpu {
     bool                      notify_pending;
     std::atomic<unsigned int> local_timer_interrupts{0};
     std::atomic<unsigned int> reschedule_interrupts{0};
+    /// Translation flushes this processor acknowledged, one per interrupt.
+    std::atomic<unsigned int> tlb_flush_interrupts{0};
 
     /**
      * @brief Access the block installed on the executing processor.

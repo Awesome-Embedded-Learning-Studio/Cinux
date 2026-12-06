@@ -43,7 +43,7 @@ struct FsContext : cinux::base::RefCount<> {
     /// Root the path walk stops at, absolute, NUL-terminated. No
     /// syscall writes it yet; chroot will.
     char         root[kFsPathMax] = {'/', '\0'};
-    /// Creation-mask default; no syscall consults it yet.
+    /// Creation-mask default, shared by CLONE_FS and sampled atomically.
     unsigned int umask            = 0022U;
 };
 
@@ -63,7 +63,7 @@ struct FsContext : cinux::base::RefCount<> {
     }
     cinux::base::CopyBytes(copy->cwd, source.cwd, kFsPathMax);
     cinux::base::CopyBytes(copy->root, source.root, kFsPathMax);
-    copy->umask = source.umask;
+    copy->umask = __atomic_load_n(&source.umask, __ATOMIC_RELAXED);
     return copy;
 }
 

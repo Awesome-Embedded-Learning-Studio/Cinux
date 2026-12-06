@@ -15,6 +15,14 @@
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::syscall {
+/// Classify supported Linux clock IDs; CPU clocks explicitly report ENOTSUP.
+constexpr int ClockIdError(unsigned long long id) {
+    if (id == 2 || id == 3) {
+        return -95;
+    }
+    return id == 0 || id == 1 || id == 4 || id == 5 || id == 6 || id == 7 ? 0 : -22;
+}
+
 
 /** @brief Returns the wall clock in nanoseconds. @return Nanoseconds since the Unix epoch. */
 unsigned long long RealtimeNanoseconds();

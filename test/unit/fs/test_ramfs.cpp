@@ -411,3 +411,78 @@ TEST("ramfs: a detached directory handle cannot create an unreachable child") {
     pool.release(kHeld.value());
     ASSERT_EQ(kChild.error(), cinux::base::KernelError::kNotFound);
 }
+
+TEST("ramfs: arbitrary truncate preserves prefix and zeroes regrown tail") {
+    RamFs      ram;
+    const auto node = ram.make_file("resize").value();
+    ASSERT_TRUE(ram.write(node, 0, "abcdef", 6).ok());
+    ASSERT_TRUE(ram.truncate(node, 3).ok());
+    ASSERT_TRUE(ram.truncate(node, 4097).ok());
+    unsigned char bytes[4097]{};
+    ASSERT_EQ(ram.read(node, 0, bytes, sizeof(bytes)).value(), sizeof(bytes));
+    ASSERT_TRUE(cinux::base::EqualBytes(bytes, "abc", 3));
+    for (unsigned n = 3; n < sizeof(bytes); ++n) {
+        ASSERT_EQ(bytes[n], 0);
+    }
+    ASSERT_TRUE(ram.truncate(node, 1).ok());
+    ASSERT_TRUE(ram.truncate(node, 5).ok());
+    ASSERT_EQ(ram.read(node, 0, bytes, sizeof(bytes)).value(), 5UL);
+    ASSERT_EQ(bytes[0], 'a');
+    for (unsigned n = 1; n < 5; ++n) {
+        ASSERT_EQ(bytes[n], 0);
+    }
+}
+
+TEST("ramfs: metadata counts subdirectories and open unlinked nodes and dirents carry inodes") {
+    RamFs      ram;
+    const auto root = ram.lookup("").value();
+    ASSERT_TRUE(ram.make_dir("child").ok());
+    const auto        file = ram.make_file_held("file").value();
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(ram.stat(root, stat).ok());
+    ASSERT_EQ(stat.links, 3UL);
+    ASSERT_NE(stat.mtime, 0ULL);
+    FsDirent entry{};
+    for (unsigned n = 0; n < 2; ++n) {
+        ASSERT_TRUE(ram.read_dir(root, n, entry).value());
+        ASSERT_EQ(entry.ino, ram.lookup(entry.name).value().ino);
+    }
+    ASSERT_TRUE(ram.unlink("file").ok());
+    ASSERT_TRUE(ram.stat(file, stat).ok());
+    ASSERT_EQ(stat.links, 0UL);
+    ram.release(file);
+    ASSERT_TRUE(ram.unlink("child").ok());
+    ASSERT_TRUE(ram.stat(root, stat).ok());
+    ASSERT_EQ(stat.links, 2UL);
+}
+
+TEST("ramfs: access uses directory search and owner group precedence") {
+    RamFs ram;
+    ASSERT_TRUE(ram.make_dir("private", 0700).ok());
+    ASSERT_TRUE(ram.make_file("private/public", 0666).ok());
+    const cinux::fs::Credentials stranger{.uid = 1002, .gid = 1002};
+    const auto                   denied = ram.lookup_access("private/public", stranger, 0, true);
+    ASSERT_FALSE(denied.ok());
+    ASSERT_EQ(denied.error(), cinux::base::KernelError::kPermissionDenied);
+    const auto directory = ram.lookup("private").value();
+    ASSERT_TRUE(ram.chmod(directory, 0711).ok());
+    const auto allowed = ram.lookup_access("private/public", stranger, 6, true);
+    ASSERT_TRUE(allowed.ok());
+    ram.release(allowed.value());
+    const auto relative = ram.lookup_access_at(directory, "public", stranger, 4, true);
+    ASSERT_TRUE(relative.ok());
+    ram.release(relative.value());
+    ASSERT_TRUE(ram.chmod(directory, 0600).ok());
+    ASSERT_FALSE(ram.lookup_access_at(directory, "public", stranger, 0, true).ok());
+
+    const std::uint32_t          groups[]{2001};
+    const cinux::fs::Credentials member{
+        .uid = 1002, .gid = 1002, .groups = groups, .group_count = 1};
+    ASSERT_TRUE(cinux::fs::Allows(0100640, 1001, 2001, member, 4));
+    ASSERT_FALSE(cinux::fs::Allows(0100640, 1001, 2001, member, 2));
+    const cinux::fs::Credentials owner{.uid = 1001, .gid = 2001};
+    ASSERT_FALSE(cinux::fs::Allows(0100044, 1001, 2001, owner, 4));
+    ASSERT_FALSE(cinux::fs::Allows(0100644, 1001, 2001, {}, 1));
+    ASSERT_TRUE(cinux::fs::Allows(0100645, 1001, 2001, {}, 1));
+    ASSERT_TRUE(cinux::fs::Allows(0040000, 1001, 2001, {}, 1));
+}

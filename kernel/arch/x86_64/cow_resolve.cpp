@@ -78,22 +78,29 @@ bool MarkPageShared(unsigned long root, unsigned long virtual_address) {
         return true;
     }
     const unsigned long long kTarget = walk::EntryTarget(kLeaf);
-    Pmm::self().retain_frame(cinux::base::PhysAddr{kTarget});
+    if (!Pmm::self().retain_frame(cinux::base::PhysAddr{kTarget})) {
+        return false;
+    }
     *kSlot.entry = cinux::arch::page::MakeTableEntry(kTarget, shared_flags(kLeaf));
     cinux::arch::space::InvalidatePage(virtual_address);
     return true;
 }
 
-bool MarkChildShared(unsigned long root, unsigned long virtual_address,
-                     bool /*parent_was_shared*/) {
+bool MarkChildShared(unsigned long root, unsigned long virtual_address) {
     // On this port both sides of the clone count exactly alike: every
     // mark retains once, so the child hook is the parent hook.
     return MarkPageShared(root, virtual_address);
 }
 
-bool TryResolvePageFault(unsigned long long address, unsigned long long error_code) {
-    const arch::IrqGuard kIrq;
-    const auto           kGate = g_fault_gate.guard();
+namespace {
+
+/// @brief         Repairs one write fault against a shared leaf.
+/// @note          Runs under the fault gate with interrupts masked. It
+///                rewrites only this processor's view of the leaf; the
+///                cross-processor flush is the caller's, because that
+///                wait needs the gate released and interrupts let in.
+bool repair_under_gate(unsigned long long address, unsigned long long error_code,
+                       unsigned long long& retired_frame) {
     if ((error_code & cinux::arch::isr::kFaultWasWrite) == 0) {
         return false;
     }
@@ -103,27 +110,65 @@ bool TryResolvePageFault(unsigned long long address, unsigned long long error_co
         return false;
     }
     const Entry kLeaf = *kSlot.entry;
+    // Two threads can enter on the same old read-only translation. The first
+    // repairs it while the second waits for this gate; retry the now-writable
+    // user mapping instead of treating that stale protection fault as fatal.
+    if (kLeaf.has(cinux::arch::page::kPresent) && kLeaf.has(cinux::arch::page::kWritable) &&
+        kLeaf.has(cinux::arch::page::kUser) &&
+        (error_code & cinux::arch::isr::kFaultReserved) == 0) {
+        cinux::arch::space::InvalidatePage(address);
+        return true;
+    }
     if (!kLeaf.has(cinux::arch::page::kPresent) || kLeaf.has(cinux::arch::page::kWritable) ||
         !kLeaf.has(cinux::arch::page::kCow)) {
         return false;
     }
-    const unsigned long long kTarget  = walk::EntryTarget(kLeaf);
-    const unsigned long long kCompany = release_share(kTarget);
-    if (kCompany == 0) {
+    const unsigned long long kTarget = walk::EntryTarget(kLeaf);
+    auto&                    ledger  = Pmm::self();
+    if (ledger.frame_shares(cinux::base::PhysAddr{kTarget}) == 1) {
         *kSlot.entry = cinux::arch::page::MakeTableEntry(kTarget, private_flags(kLeaf, true));
         cinux::arch::space::InvalidatePage(address);
+        static_cast<void>(release_share(kTarget));
         return true;
     }
-    const cinux::base::PhysAddr kCopy = cinux::mm::Pmm::self().allocate_page();
-    cinux::base::safety::Check(kCopy != cinux::base::PhysAddr{}, "cow copy out of frames");
+    const auto kCopy = ledger.allocate_page();
+    if (kCopy == cinux::base::PhysAddr{}) {
+        // Leave both the PTE and its reference intact for task teardown.
+        return false;
+    }
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     auto* const       kDestination = reinterpret_cast<void*>(cinux::mm::DirectMapVirt(kCopy.raw));
-    // NOLINTNEXTLINE(performance-no-intto-ptr)
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
     const auto* const kSource = reinterpret_cast<const void*>(cinux::mm::DirectMapVirt(kTarget));
     cinux::base::CopyBytes(kDestination, kSource, cinux::arch::page::kSize);
     *kSlot.entry = cinux::arch::page::MakeTableEntry(kCopy.raw, private_flags(kLeaf, true));
     cinux::arch::space::InvalidatePage(address);
+    // Keep the old mapping's reference until sibling CPUs have stopped
+    // reading it. The other address space may unmap its reference now.
+    retired_frame = kTarget;
     return true;
+}
+
+}  // namespace
+
+bool TryResolvePageFault(unsigned long long address, unsigned long long error_code) {
+    bool               repaired      = false;
+    unsigned long long retired_frame = 0;
+    {
+        const arch::IrqGuard kIrq;
+        const auto           kGate = g_fault_gate.guard();
+        repaired                   = repair_under_gate(address, error_code, retired_frame);
+    }
+    if (repaired) {
+        // Sibling threads of one address space may still translate this
+        // address to the old frame under the old permission. The flush
+        // waits for their processors, so it runs with the gate released.
+        arch::space::FlushRemote();
+        if (retired_frame != 0) {
+            ReleaseFrame(retired_frame);
+        }
+    }
+    return repaired;
 }
 
 void ReleaseFrame(unsigned long long frame) {

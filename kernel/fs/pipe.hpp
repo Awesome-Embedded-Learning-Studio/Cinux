@@ -11,9 +11,9 @@
  */
 
 #pragma once
-
 #include "cinux/container/ring_queue.hpp"
 #include "cinux/ref_count.hpp"
+#include "kernel/fs/poll_state.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/proc/sync.hpp"
 
@@ -97,6 +97,8 @@ public:
     void drop_writer();
 
     /// The poll faces: bytes waiting, farewell arrived, room to write.
+    /// Capture readiness and per-direction notifications under the ring lock.
+    [[nodiscard]] PollState poll_state(unsigned int events, bool write_end) const;
     [[nodiscard]] bool has_bytes() const;
     [[nodiscard]] bool writers_gone() const;
     [[nodiscard]] bool has_room() const;
@@ -117,6 +119,7 @@ private:
     unsigned long                                             writers_  = 0;
     unsigned long                                             readers_  = 0;
     unsigned long                                             identity_ = 0;
+    unsigned long long input_sequence_ = 0, output_sequence_ = 0, close_sequence_ = 0;
 };
 
 /**

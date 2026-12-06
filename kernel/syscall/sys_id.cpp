@@ -61,6 +61,9 @@ long long HandleSetuid(const SyscallFrame& frame) {
     proc::Task* const kSelf       = CurrentTask();
     const auto        kWanted     = static_cast<std::uint32_t>(frame.rdi);
     const bool        kPrivileged = kSelf->euid == 0;
+    if (kWanted == ~std::uint32_t{}) {
+        return -kEinval;
+    }
     if (!kPrivileged && kWanted != kSelf->uid) {
         return -kEperm;
     }
@@ -72,7 +75,10 @@ long long HandleSetuid(const SyscallFrame& frame) {
 long long HandleSetgid(const SyscallFrame& frame) {
     proc::Task* const kSelf       = CurrentTask();
     const auto        kWanted     = static_cast<std::uint32_t>(frame.rdi);
-    const bool        kPrivileged = kSelf->egid == 0;
+    const bool        kPrivileged = kSelf->euid == 0;
+    if (kWanted == ~std::uint32_t{}) {
+        return -kEinval;
+    }
     if (!kPrivileged && kWanted != kSelf->gid) {
         return -kEperm;
     }

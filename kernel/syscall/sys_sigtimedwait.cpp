@@ -1,6 +1,8 @@
 #include "kernel/syscall/sys_sigtimedwait.hpp"
 
 #include "cinux/bit_ops/bitmask.hpp"
+#include "cinux/byte_order.hpp"
+#include "kernel/arch/abi.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/signals.hpp"
@@ -15,16 +17,7 @@ namespace cinux::syscall {
 
 namespace {
 
-struct SignalInfo {
-    int                number   = 0;
-    int                error    = 0;
-    int                code     = 0;
-    int                reserved = 0;
-    unsigned long long payload[14]{};
-};
-static_assert(sizeof(SignalInfo) == 128);
-
-int take_pending(proc::Task& task, SigSet wanted) {
+int take_pending(proc::Task& task, SigSet wanted, proc::PendingSignal& details) {
     const arch::IrqGuard kIrq;
     const auto           kGate    = task.signals->gate.guard();
     const auto           kPending = task.signals->pending & wanted;
@@ -33,13 +26,13 @@ int take_pending(proc::Task& task, SigSet wanted) {
             base::bit::MaskBit<unsigned long long>(static_cast<unsigned>(number - 1)),
         };
         if (kPending.has(kBit)) {
+            details               = task.signals->details[number - 1];
             task.signals->pending = task.signals->pending & ~kBit;
             return number;
         }
     }
     return 0;
 }
-
 }
 
 long long HandleRtSigtimedwait(const SyscallFrame& frame) {
@@ -50,7 +43,7 @@ long long HandleRtSigtimedwait(const SyscallFrame& frame) {
     if (!uaccess::CopyFromUser(&wanted, frame.rdi, sizeof(wanted))) {
         return -kEfault;
     }
-    SignalInfo info{};
+    unsigned char info[128]{};
     if (frame.rsi != 0 && !UserRangeWritable(frame.rsi, sizeof(info))) {
         return -kEfault;
     }
@@ -62,9 +55,15 @@ long long HandleRtSigtimedwait(const SyscallFrame& frame) {
     }
     auto& self = *CurrentTask();
     for (;;) {
-        const auto kNumber = take_pending(self, wanted);
+        proc::PendingSignal details{};
+        const auto          kNumber = take_pending(self, wanted, details);
         if (kNumber != 0) {
-            info.number = kNumber;
+            base::WriteWord32(info, 0, static_cast<unsigned int>(kNumber));
+            base::WriteWord32(info, 8, static_cast<unsigned int>(details.code));
+            constexpr unsigned payload = arch::abi::kIovecBaseBytes == 8 ? 16 : 12;
+            base::WriteWord32(info, payload, details.pid);
+            base::WriteWord32(info, payload + 4, details.uid);
+            base::WriteWord32(info, payload + 8, static_cast<unsigned int>(details.status));
             if (frame.rsi != 0 && !uaccess::CopyToUser(frame.rsi, &info, sizeof(info))) {
                 return -kEfault;
             }

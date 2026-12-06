@@ -56,6 +56,7 @@
 #include "kernel/syscall/sys_openat.hpp"
 #include "kernel/syscall/sys_pgrp.hpp"
 #include "kernel/syscall/sys_pipe.hpp"
+#include "kernel/syscall/sys_positioned.hpp"
 #include "kernel/syscall/sys_ppoll.hpp"
 #include "kernel/syscall/sys_pread.hpp"
 #include "kernel/syscall/sys_prlimit.hpp"
@@ -91,6 +92,13 @@ struct Row {
 };
 
 constexpr Row kRows[] = {
+    {.number  = cinux::syscall::SyscallNr::kSigaltstack,
+     .handler = cinux::syscall::HandleSigaltstack},
+    {.number = cinux::syscall::SyscallNr::kPwrite64, .handler = cinux::syscall::HandlePwrite},
+    {.number = cinux::syscall::SyscallNr::kPwritev, .handler = cinux::syscall::HandlePwritev},
+    {.number = cinux::syscall::SyscallNr::kTruncate, .handler = cinux::syscall::HandleTruncate},
+    {.number = cinux::syscall::SyscallNr::kFtruncate, .handler = cinux::syscall::HandleFtruncate},
+
     {.number = cinux::syscall::SyscallNr::kSendmsg, .handler = cinux::syscall::HandleSendmsg},
     {.number = cinux::syscall::SyscallNr::kRecvmsg, .handler = cinux::syscall::HandleRecvmsg},
     {.number = cinux::syscall::SyscallNr::kCapget, .handler = cinux::syscall::HandleCapget},
@@ -150,7 +158,7 @@ constexpr Row kRows[] = {
     {.number = cinux::syscall::SyscallNr::kCreat, .handler = cinux::syscall::HandleCreat},
     {.number = cinux::syscall::SyscallNr::kClose, .handler = cinux::syscall::HandleClose},
     {.number = cinux::syscall::SyscallNr::kStat, .handler = cinux::syscall::HandleStat},
-    {.number = cinux::syscall::SyscallNr::kLstat, .handler = cinux::syscall::HandleStat},
+    {.number = cinux::syscall::SyscallNr::kLstat, .handler = cinux::syscall::HandleLstat},
     {.number = cinux::syscall::SyscallNr::kMmap, .handler = cinux::syscall::HandleMmap},
     {.number = cinux::syscall::SyscallNr::kMunmap, .handler = cinux::syscall::HandleMunmap},
     {.number = cinux::syscall::SyscallNr::kMprotect, .handler = cinux::syscall::HandleMprotect},
@@ -284,7 +292,7 @@ constexpr Row kRows[] = {
     {.number = cinux::syscall::SyscallNr::kAccept4, .handler = cinux::syscall::HandleAccept4},
     {
         .number  = cinux::syscall::SyscallNr::kGetrusage,
-        .handler = cinux::syscall::HandleUnsupportedProbe,
+        .handler = cinux::syscall::HandleGetrusage,
     },
     {
         .number  = cinux::syscall::SyscallNr::kChmod,
@@ -292,11 +300,11 @@ constexpr Row kRows[] = {
     },
     {
         .number  = cinux::syscall::SyscallNr::kUmask,
-        .handler = cinux::syscall::HandleUnsupportedProbe,
+        .handler = cinux::syscall::HandleUmask,
     },
     {
         .number  = cinux::syscall::SyscallNr::kSetRobustList,
-        .handler = cinux::syscall::HandleUnsupportedProbe,
+        .handler = cinux::syscall::HandleSetRobustList,
     },
     {
         .number  = cinux::syscall::SyscallNr::kRseq,

@@ -36,6 +36,11 @@ struct FileSpan {
     if (!kSlot.ok()) {
         return -ErrnoFrom(kSlot.error());
     }
+    // File mappings require a descriptor opened for reading, including
+    // private writable mappings; write-only opens must not reveal file bytes.
+    if ((kSlot.value()->status_flags & kOpenAccMode) == kOpenWriteOnly) {
+        return -kEacces;
+    }
     if (shared_wanted && !frames_reach(*kSlot.value(), span)) {
         return -kEinval;
     }

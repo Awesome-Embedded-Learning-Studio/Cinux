@@ -8,10 +8,11 @@
 #include "cinux/shared.hpp"
 #include "kernel/drivers/tty/tty_config.hpp"
 #include "kernel/fs/file_table.hpp"
-#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/open_file.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
@@ -35,31 +36,73 @@ long long HandleOpen(const SyscallFrame& frame) {
     return OpenPath(storage, frame.rsi, frame.rdx);
 }
 
+namespace {
+unsigned creation_mode(Word mode) {
+    return static_cast<unsigned>(mode) & 07777U &
+           ~__atomic_load_n(&CurrentTask()->fs_ctx->umask, __ATOMIC_RELAXED);
+}
+long long check_open(const fs::FsOps* ops, void* backend, fs::FsNode node, Word flags) {
+    if ((flags & kOpenAccMode) == 3) {
+        return -kEinval;
+    }
+    fs::FsStat metadata{};
+    const auto stat = ops->stat(backend, node, metadata);
+    if (!stat.ok()) {
+        return -ErrnoFrom(stat.error());
+    }
+    const unsigned mask = (flags & kOpenAccMode) == 0 ? 4 : (flags & kOpenAccMode) == 1 ? 2 : 6;
+    if (node.type == fs::InodeType::kDirectory && (mask & 2) != 0) {
+        return -kEisdir;
+    }
+    return fs::Allows(metadata.mode, metadata.uid, metadata.gid, proc::CurrentCredentials(), mask)
+               ? 0
+               : -kEacces;
+}
+}
+
 long long OpenPath(const char* path, Word flags, Word mode) {
+    if ((flags & kOpenAccMode) == 3) {
+        return -kEinval;
+    }
     const base::Result<fs::FsView> kView = fs::kernel_vfs().resolve(path);
     if (!kView.ok()) {
         return -ErrnoFrom(kView.error());
     }
     const fs::FsView& flat = kView.value();
 
-    base::Result<fs::FsNode> node = flat.ops->lookup_held(flat.self, flat.rest);
+    bool                     created = false;
+    base::Result<fs::FsNode> node    = (flags & 0400000U) != 0
+                                           ? flat.ops->lookup_nofollow(flat.self, flat.rest)
+                                           : flat.ops->lookup_held(flat.self, flat.rest);
     if (!node.ok() && node.error() == base::KernelError::kNotFound && (flags & kOpenCreat) != 0) {
         if ((flags & kOpenTrunc) != 0 && (flags & kOpenAccMode) != 0 &&
             flat.ops->truncate == nullptr) {
             return -kEopnotsupp;
         }
-        node = flat.ops->make_file_held(flat.self, flat.rest);
-        if (node.ok() && flat.ops->chmod != nullptr) {
-            const auto kMode =
-                flat.ops->chmod(flat.self, node.value(), static_cast<unsigned int>(mode) & 0777U);
-            if (!kMode.ok()) {
-                flat.ops->release(flat.self, node.value());
-                return -ErrnoFrom(kMode.error());
-            }
-        }
+        node    = flat.ops->create_file(flat.self, flat.rest, creation_mode(mode));
+        created = node.ok();
     }
     if (!node.ok()) {
         return -ErrnoFrom(node.error());
+    }
+    if ((flags & 0400000U) != 0) {
+        fs::FsStat metadata{};
+        const auto result = flat.ops->stat(flat.self, node.value(), metadata);
+        if (!result.ok() || (metadata.mode & 0170000U) == 0120000U) {
+            flat.ops->release(flat.self, node.value());
+            return result.ok() ? -kEloop : -ErrnoFrom(result.error());
+        }
+    }
+    if (!created && (flags & (kOpenCreat | 0200U)) == (kOpenCreat | 0200U)) {
+        flat.ops->release(flat.self, node.value());
+        return -kEexist;
+    }
+    if (!created) {
+        const auto allowed = check_open(flat.ops, flat.self, node.value(), flags);
+        if (allowed < 0) {
+            flat.ops->release(flat.self, node.value());
+            return allowed;
+        }
     }
     const auto kLookedUp = node.value();
     node                 = flat.ops->adopt_open(flat.self, kLookedUp, flat.rest);
@@ -117,24 +160,16 @@ base::Result<fs::FsNode> create_under_anchor(const fs::OpenFile& anchor, std::st
     if (!base_node.ok()) {
         return base_node;
     }
-    if (anchor.ops->make_file_at == nullptr) {
+    if (anchor.ops->create_file_at == nullptr) {
         if (!parent.empty()) {
             anchor.ops->release(anchor.backend, base_node.value());
         }
         return base::KernelError::kNotSupported;
     }
     base::Result<fs::FsNode> made =
-        anchor.ops->make_file_at(anchor.backend, base_node.value(), leaf);
+        anchor.ops->create_file_at(anchor.backend, base_node.value(), leaf, creation_mode(mode));
     if (!parent.empty()) {
         anchor.ops->release(anchor.backend, base_node.value());
-    }
-    if (made.ok() && anchor.ops->chmod != nullptr) {
-        const auto kMode = anchor.ops->chmod(anchor.backend, made.value(),
-                                             static_cast<unsigned int>(mode) & 0777U);
-        if (!kMode.ok()) {
-            anchor.ops->release(anchor.backend, made.value());
-            return kMode.error();
-        }
     }
     return made;
 }
@@ -142,6 +177,9 @@ base::Result<fs::FsNode> create_under_anchor(const fs::OpenFile& anchor, std::st
 }  // namespace
 
 long long OpenPathAt(Word descriptor, const char* relative, Word flags, Word mode) {
+    if ((flags & kOpenAccMode) == 3) {
+        return -kEinval;
+    }
     const base::Result<base::Shared<fs::OpenFile>> kDir = LiveSlot(descriptor);
     if (!kDir.ok()) {
         return -kEbadf;
@@ -154,13 +192,37 @@ long long OpenPathAt(Word descriptor, const char* relative, Word flags, Word mod
         anchor->ops->truncate == nullptr) {
         return -kEopnotsupp;
     }
-    base::Result<fs::FsNode> node = anchor->ops->lookup_at(anchor->backend, anchor->node, relative);
+    bool                     created = false;
+    base::Result<fs::FsNode> node =
+        (flags & 0400000U) != 0
+            ? anchor->ops->lookup_at_nofollow(anchor->backend, anchor->node, relative)
+            : anchor->ops->lookup_at(anchor->backend, anchor->node, relative);
     if (!node.ok() && node.error() == base::KernelError::kNotFound && (flags & kOpenCreat) != 0) {
         node = create_under_anchor(*anchor, relative, mode);
+        created = node.ok();
     }
     if (!node.ok()) {
         return node.error() == base::KernelError::kNotSupported ? -kEopnotsupp
                                                                 : -ErrnoFrom(node.error());
+    }
+    if ((flags & 0400000U) != 0) {
+        fs::FsStat metadata{};
+        const auto result = anchor->ops->stat(anchor->backend, node.value(), metadata);
+        if (!result.ok() || (metadata.mode & 0170000U) == 0120000U) {
+            anchor->ops->release(anchor->backend, node.value());
+            return result.ok() ? -kEloop : -ErrnoFrom(result.error());
+        }
+    }
+    if (!created && (flags & (kOpenCreat | 0200U)) == (kOpenCreat | 0200U)) {
+        anchor->ops->release(anchor->backend, node.value());
+        return -kEexist;
+    }
+    if (!created) {
+        const auto allowed = check_open(anchor->ops, anchor->backend, node.value(), flags);
+        if (allowed < 0) {
+            anchor->ops->release(anchor->backend, node.value());
+            return allowed;
+        }
     }
     const auto kLookedUp = node.value();
     node                 = anchor->ops->adopt_open(anchor->backend, kLookedUp, relative);

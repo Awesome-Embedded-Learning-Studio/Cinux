@@ -28,12 +28,13 @@
 #include "kernel/arch/x86_64/isr.hpp"
 #include "kernel/arch/x86_64/per_cpu.hpp"
 #include "kernel/arch/x86_64/pic.hpp"
-#include "kernel/arch/x86_64/smp_config.hpp"
-#include "kernel/arch/x86_64/vector_config.hpp"
 #include "kernel/arch/x86_64/platform/acpi/acpi.hpp"
 #include "kernel/arch/x86_64/platform/acpi/madt.hpp"
 #include "kernel/arch/x86_64/platform/apic/io_apic.hpp"
 #include "kernel/arch/x86_64/platform/apic/local_apic.hpp"
+#include "kernel/arch/x86_64/smp.hpp"
+#include "kernel/arch/x86_64/smp_config.hpp"
+#include "kernel/arch/x86_64/vector_config.hpp"
 #include "kernel/interrupt/irq.hpp"
 #include "kernel/interrupt/irq_config.hpp"
 #include "kernel/proc/fpu_gate.hpp"
@@ -89,6 +90,8 @@ __attribute__((interrupt)) void local_entry([[maybe_unused]] InterruptFrame* fra
         cinux::arch::per_cpu::PerCpu::self().local_timer_interrupts.fetch_add(
             1, std::memory_order_relaxed);
         cinux::proc::Scheduler::self().on_timer_tick(cinux::syscall::MonotonicNanoseconds());
+    } else if constexpr (Vector == cinux::arch::smp::kTlbFlushVector) {
+        cinux::arch::smp::HandleTlbFlushInterrupt();
     } else {
         cinux::arch::per_cpu::PerCpu::self().reschedule_interrupts.fetch_add(
             1, std::memory_order_relaxed);
@@ -139,6 +142,7 @@ namespace cinux::arch::irq {
 void InstallLocalInterrupts() {
     install(smp::kTimerVector, local_entry<smp::kTimerVector>);
     install(smp::kRescheduleVector, local_entry<smp::kRescheduleVector>);
+    install(smp::kTlbFlushVector, local_entry<smp::kTlbFlushVector>);
 }
 
 bool InstallApicBackend() {

@@ -80,7 +80,7 @@ void report(const char* step, bool passed) {
     }
 }
 
-unsigned long long descend(unsigned long long depth, unsigned long long seed) {
+__attribute__((noinline)) unsigned long long descend(unsigned long long depth, unsigned long long seed) {
     volatile unsigned long long frame[64];
     frame[0] = seed;
     for (unsigned long long index = 1; index < 64; ++index) {
@@ -89,7 +89,11 @@ unsigned long long descend(unsigned long long depth, unsigned long long seed) {
     if (depth == 0) {
         return frame[63];
     }
-    return descend(depth - 1, frame[63]);
+    const auto result = descend(depth - 1, frame[63]);
+    // Read this frame after the recursive call: optimized builds must
+    // consume stack for every depth instead of making a tail-call loop.
+    asm volatile("" : : "m"(frame) : "memory");
+    return result + frame[0];
 }
 
 }  // namespace

@@ -28,6 +28,13 @@ Tty& ConsoleTty() {
 
 }  // namespace cinux::driver
 
+namespace cinux::fs {
+Vfs& kernel_vfs() {
+    static Vfs mounts;
+    return mounts;
+}
+}  // namespace cinux::fs
+
 namespace {
 
 cinux::fs::DevFs           g_devices;

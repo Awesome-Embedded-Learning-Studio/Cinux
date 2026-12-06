@@ -7,15 +7,16 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
-#include "framework.hpp"
 #include "cinux/bit_ops/bitmask.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
+#include "framework.hpp"
 #include "kernel/fs/file_table.hpp"
 #include "kernel/fs/ramfs/ramfs.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/mm/vma.hpp"
+#include "kernel/net/local_socket.hpp"
 #include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
@@ -33,6 +34,7 @@
 #include "kernel/syscall/sys_open.hpp"
 #include "kernel/syscall/sys_openat.hpp"
 #include "kernel/syscall/sys_pipe.hpp"
+#include "kernel/syscall/sys_positioned.hpp"
 #include "kernel/syscall/sys_ppoll.hpp"
 #include "kernel/syscall/sys_pread.hpp"
 #include "kernel/syscall/sys_prlimit.hpp"
@@ -59,13 +61,17 @@ unsigned long FileDescriptorLimit() {
 long long OpenPath(const char* /*path*/, Word /*flags*/, Word /*mode*/) {
     return 101;
 }
+long long StatPathNoFollow(const char*, Word) {
+    return 105;
+}
 long long StatPath(const char* /*path*/, Word /*destination*/) {
     return 102;
 }
 long long OpenPathAt(Word /*descriptor*/, const char* relative, Word /*flags*/, Word /*mode*/) {
     return std::string_view{relative} == "unsupported" ? -kEopnotsupp : 103;
 }
-long long StatPathAt(Word /*descriptor*/, const char* relative, Word /*destination*/) {
+long long StatPathAt(Word /*descriptor*/, const char* relative, Word /*destination*/,
+                     bool /*follow*/) {
     return std::string_view{relative} == "unsupported" ? -kEopnotsupp : 104;
 }
 int ErrnoFrom(base::KernelError error) {
@@ -1237,4 +1243,297 @@ TEST("syscall face: futex bitset ops vet their bitset and their op") {
 
 int main() {
     return cinux::test::RunAll();
+}
+
+namespace cinux::fs {
+Vfs& kernel_vfs() {
+    static Vfs table;
+    return table;
+}
+}
+namespace {
+void run_positioned_body() {
+    cinux::fs::RamFs      ram;
+    static constexpr auto ops  = cinux::fs::EraseFs<cinux::fs::RamFs>();
+    const auto            node = ram.make_file("positioned").value();
+    const auto            self = cinux::syscall::CurrentTask();
+    const auto            fd   = self->files->alloc(&ops, &ram, node, {.status = 2}).value();
+    self->files->get(fd).value()->offset = 123;
+    cinux::syscall::SyscallFrame frame{};
+    std::string                  input(3000, 'p');
+    frame.rdi = fd;
+    frame.rsi = reinterpret_cast<cinux::syscall::Word>(input.data());
+    frame.rdx = input.size();
+    frame.r10 = 7;
+    ASSERT_EQ(cinux::syscall::HandlePwrite(frame), 3000);
+    ASSERT_EQ(self->files->get(fd).value()->offset, 123UL);
+    unsigned char prefix[10]{};
+    ASSERT_EQ(ram.read(node, 0, prefix, sizeof(prefix)).value(), sizeof(prefix));
+    for (unsigned n = 0; n < 7; ++n) {
+        ASSERT_EQ(prefix[n], 0);
+    }
+    ASSERT_EQ(prefix[7], 'p');
+    frame.rsi = 8;
+    ASSERT_EQ(cinux::syscall::HandleFtruncate(frame), 0);
+    frame.rsi = 20;
+    ASSERT_EQ(cinux::syscall::HandleFtruncate(frame), 0);
+    ASSERT_EQ(self->files->get(fd).value()->offset, 123UL);
+    struct Vector {
+        unsigned long long base, bytes;
+    } vectors[2] = {{reinterpret_cast<unsigned long long>("abc"), 3},
+                    {reinterpret_cast<unsigned long long>("def"), 3}};
+    frame.rsi    = reinterpret_cast<cinux::syscall::Word>(vectors);
+    frame.rdx    = 2;
+    frame.r10    = 8;
+    ASSERT_EQ(cinux::syscall::HandlePwritev(frame), 6);
+    char tail[12]{};
+    ASSERT_EQ(ram.read(node, 8, tail, sizeof(tail)).value(), sizeof(tail));
+    ASSERT_TRUE(cinux::base::EqualBytes(tail, "abcdef", 6));
+    for (unsigned n = 6; n < sizeof(tail); ++n) {
+        ASSERT_EQ(tail[n], 0);
+    }
+    ASSERT_EQ(self->files->get(fd).value()->offset, 123UL);
+    ASSERT_TRUE(self->files->free(fd).ok());
+    cinux::proc::Scheduler::self().exit_current();
+}
+}
+TEST("syscall face: positioned writes and truncate preserve the open cursor") {
+    FaceWorld world;
+    world.run(run_positioned_body);
+}
+
+namespace {
+void run_oneshot_body() {
+    using namespace cinux::syscall;
+    SyscallFrame frame{};
+    const auto   loop = HandleEpollCreate1(frame);
+    ASSERT_TRUE(loop >= 0);
+    frame.rdi        = 1;
+    const auto event = HandleEventfd2(frame);
+    ASSERT_TRUE(event >= 0);
+    EpollEventWire interest{.events = 0x40000001U, .data = 99};
+    frame.rdi = loop;
+    frame.rsi = 1;
+    frame.rdx = event;
+    frame.r10 = reinterpret_cast<Word>(&interest);
+    ASSERT_EQ(HandleEpollCtl(frame), 0);
+    EpollEventWire seen{};
+    frame.rsi = reinterpret_cast<Word>(&seen);
+    frame.rdx = 1;
+    frame.r10 = 0;
+    ASSERT_EQ(HandleEpollWait(frame), 1);
+    ASSERT_EQ(seen.data, 99ULL);
+    ASSERT_EQ(HandleEpollWait(frame), 0);
+    frame.rsi = 3;
+    frame.rdx = event;
+    frame.r10 = reinterpret_cast<Word>(&interest);
+    ASSERT_EQ(HandleEpollCtl(frame), 0);
+    frame.rsi = reinterpret_cast<Word>(&seen);
+    frame.rdx = 1;
+    frame.r10 = 0;
+    ASSERT_EQ(HandleEpollWait(frame), 1);
+    ASSERT_EQ(HandleEpollWait(frame), 0);
+    cinux::proc::Scheduler::self().exit_current();
+}
+}
+TEST("epoll: oneshot disables delivery until a modify rearms the watch") {
+    FaceWorld world;
+    world.run(run_oneshot_body);
+}
+
+TEST("wait: stopped and continued events are consumable without reaping and usage counts ticks") {
+    FaceWorld world;
+    world.run([] {
+        using namespace cinux::syscall;
+        auto&             scheduler = cinux::proc::Scheduler::self();
+        cinux::proc::Task child;
+        child.parent = scheduler.current();
+        scheduler.seat(child);
+        ASSERT_TRUE(cinux::proc::SendSignal(child, kSigTstp));
+        int          status = 0;
+        SyscallFrame frame{};
+        frame.rdi = child.pid;
+        frame.rsi = reinterpret_cast<Word>(&status);
+        frame.rdx = 1;
+        ASSERT_EQ(HandleWait4(frame), 0);
+        frame.rdx = 3;
+        ASSERT_EQ(HandleWait4(frame), static_cast<long long>(child.pid));
+        ASSERT_EQ(status, (kSigTstp << 8) | 0x7f);
+        ASSERT_EQ(HandleWait4(frame), 0);
+        ASSERT_TRUE(cinux::proc::SendSignal(child, kSigCont));
+        unsigned char info[128]{};
+        frame     = {};
+        frame.rdi = 1;
+        frame.rsi = child.pid;
+        frame.rdx = reinterpret_cast<Word>(info);
+        frame.r10 = 8 | 1 | 0x1000000;
+        ASSERT_EQ(HandleWaitid(frame), 0);
+        ASSERT_EQ(info[8], 6);
+        ASSERT_EQ(HandleWaitid(frame), 0);  // WNOWAIT preserves the event.
+        frame.r10 = 8 | 1;
+        ASSERT_EQ(HandleWaitid(frame), 0);
+        ASSERT_EQ(info[8], 6);
+        ASSERT_EQ(HandleWaitid(frame), 0);
+        ASSERT_EQ(info[8], 0);
+        ASSERT_TRUE(scheduler.withdraw(child));
+        child.state     = cinux::proc::TaskState::kZombie;
+        child.exit_code = 7 << 8;
+        child.cpu_ticks = 1234;
+        unsigned long long usage[18]{};
+        frame     = {};
+        frame.rdi = child.pid;
+        frame.rdx = 1;
+        frame.rsi = reinterpret_cast<Word>(&status);
+        frame.r10 = reinterpret_cast<Word>(usage);
+        ASSERT_EQ(HandleWait4(frame), static_cast<long long>(child.pid));
+        ASSERT_EQ(status, 7 << 8);
+        ASSERT_EQ(usage[2], 1ULL);
+        ASSERT_EQ(usage[3], 234000ULL);
+        frame     = {};
+        frame.rdi = ~0ULL;
+        frame.rsi = reinterpret_cast<Word>(usage);
+        ASSERT_EQ(HandleGetrusage(frame), 0);
+        ASSERT_EQ(usage[2], 1ULL);
+        scheduler.current()->cpu_ticks = 0;
+        scheduler.on_timer_tick(0);
+        frame.rdi = 1;
+        ASSERT_EQ(HandleGetrusage(frame), 0);
+        ASSERT_EQ(usage[3], 1000ULL);
+        scheduler.exit_current();
+    });
+}
+
+namespace {
+struct EdgeLoop {
+    cinux::syscall::Word descriptor;
+    EpollEventWire       seen{};
+    EdgeLoop() {
+        cinux::syscall::SyscallFrame call{};
+        descriptor = cinux::syscall::HandleEpollCreate1(call);
+    }
+    void watch(cinux::syscall::Word fd, unsigned events, unsigned operation = 1) {
+        EpollEventWire               interest{.events = events, .data = fd};
+        cinux::syscall::SyscallFrame call{};
+        call.rdi = descriptor;
+        call.rsi = operation;
+        call.rdx = fd;
+        call.r10 = reinterpret_cast<cinux::syscall::Word>(&interest);
+        ASSERT_EQ(cinux::syscall::HandleEpollCtl(call), 0);
+    }
+    long long scan() {
+        cinux::syscall::SyscallFrame call{};
+        call.rdi = descriptor;
+        call.rsi = reinterpret_cast<cinux::syscall::Word>(&seen);
+        call.rdx = 1;
+        return cinux::syscall::HandleEpollWait(call);
+    }
+};
+void pipe_edge_body() {
+    using namespace cinux::syscall;
+    unsigned     pair[2]{};
+    SyscallFrame call{};
+    call.rdi = reinterpret_cast<Word>(pair);
+    call.rsi = kOpenNonblock;
+    ASSERT_EQ(HandlePipe2(call), 0);
+    EdgeLoop input;
+    input.watch(pair[0], 0x80000001U);
+    ASSERT_EQ(input.scan(), 0);
+    ASSERT_EQ(WriteRun(pair[1], reinterpret_cast<Word>("ab"), 2), 2);
+    ASSERT_EQ(input.scan(), 1);
+    ASSERT_EQ(input.scan(), 0);
+    char bytes[4096]{};
+    call.rdi = pair[0];
+    call.rsi = reinterpret_cast<Word>(bytes);
+    call.rdx = 1;
+    ASSERT_EQ(HandleRead(call), 1);
+    ASSERT_EQ(input.scan(), 0);
+    ASSERT_EQ(HandleRead(call), 1);
+    ASSERT_EQ(WriteRun(pair[1], reinterpret_cast<Word>("c"), 1), 1);
+    ASSERT_EQ(input.scan(), 1);  // Drain/refill happened without an intermediate epoll scan.
+    ASSERT_EQ(input.scan(), 0);
+    ASSERT_EQ(HandleRead(call), 1);
+    EdgeLoop output;
+    output.watch(pair[1], 0x80000004U);
+    ASSERT_EQ(output.scan(), 1);
+    ASSERT_EQ(output.scan(), 0);
+    for (unsigned n = 0; n < 4; ++n) {
+        ASSERT_EQ(WriteRun(pair[1], reinterpret_cast<Word>(bytes), 1024), 1024);
+    }
+    ASSERT_EQ(HandleRead(call), 1);
+    ASSERT_EQ(output.scan(), 1);  // Full/free happened between scans too.
+    ASSERT_EQ(output.scan(), 0);
+    call.rdi = pair[1];
+    ASSERT_EQ(HandleClose(call), 0);
+    ASSERT_EQ(input.scan(), 1);
+    ASSERT_TRUE((input.seen.events & kPollHup) != 0);
+    ASSERT_EQ(input.scan(), 0);
+    cinux::proc::Scheduler::self().exit_current();
+}
+void local_edge_body() {
+    using namespace cinux::syscall;
+    for (const auto type : {cinux::net::kSockStream, cinux::net::kSockDgram}) {
+        cinux::base::Shared<cinux::net::Socket> pair[2];
+        ASSERT_TRUE(cinux::net::MakeLocalPair(type, pair).ok());
+        auto*      self = CurrentTask();
+        const auto fd =
+            self->files->alloc(cinux::net::SocketOps(), pair[1].get(), {}, {.status = 2}).value();
+        EdgeLoop input;
+        input.watch(fd, 0x80000001U);
+        ASSERT_EQ(input.scan(), 0);
+        ASSERT_EQ(pair[0]->transmit("a", 1, {}).value(), 1UL);
+        ASSERT_EQ(input.scan(), 1);
+        ASSERT_EQ(input.scan(), 0);
+        char byte;
+        ASSERT_EQ(pair[1]->receive(&byte, 1, nullptr).value(), 1UL);
+        ASSERT_EQ(pair[0]->transmit("b", 1, {}).value(), 1UL);
+        ASSERT_EQ(input.scan(), 1);
+        ASSERT_EQ(input.scan(), 0);
+        input.watch(fd, 0xc0000001U, 3);
+        ASSERT_EQ(input.scan(), 1);
+        ASSERT_EQ(pair[1]->receive(&byte, 1, nullptr).value(), 1UL);
+        ASSERT_EQ(pair[0]->transmit("c", 1, {}).value(), 1UL);
+        ASSERT_EQ(input.scan(), 0);
+        input.watch(fd, 0xc0000001U, 3);
+        ASSERT_EQ(input.scan(), 1);
+        ASSERT_EQ(input.scan(), 0);
+        ASSERT_EQ(pair[1]->receive(&byte, 1, nullptr).value(), 1UL);
+        const auto sender =
+            self->files->alloc(cinux::net::SocketOps(), pair[0].get(), {}, {.status = 2}).value();
+        EdgeLoop output;
+        output.watch(sender, 0x80000004U);
+        ASSERT_EQ(output.scan(), 1);
+        ASSERT_EQ(output.scan(), 0);
+        char     payload[1024]{};
+        unsigned writes = 0;
+        for (;;) {
+            const auto put = pair[0]->transmit(payload, sizeof(payload), {});
+            if (!put.ok()) {
+                ASSERT_EQ(put.error(), cinux::base::KernelError::kWouldBlock);
+                break;
+            }
+            ASSERT_TRUE(put.value() != 0 && ++writes < 32);
+        }
+        for (;;) {
+            const auto got = pair[1]->receive(payload, sizeof(payload), nullptr);
+            if (!got.ok()) {
+                ASSERT_EQ(got.error(), cinux::base::KernelError::kWouldBlock);
+                break;
+            }
+            ASSERT_TRUE(got.value() != 0);
+        }
+        ASSERT_EQ(output.scan(), 1);
+        ASSERT_EQ(output.scan(), 0);
+        ASSERT_TRUE(self->files->free(sender).ok());
+        ASSERT_TRUE(self->files->free(fd).ok());
+    }
+    cinux::proc::Scheduler::self().exit_current();
+}
+}
+TEST("epoll ET: pipe drain refill full and close notifications survive between scans") {
+    FaceWorld world;
+    world.run(pipe_edge_body);
+}
+TEST("epoll ET: local stream and datagram notifications combine with oneshot rearm") {
+    FaceWorld world;
+    world.run(local_edge_body);
 }

@@ -77,6 +77,7 @@ add_cinux_test(net/net_tcp ${CMAKE_SOURCE_DIR}/kernel/net/tcp.cpp
                         ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.cpp
                         ${CMAKE_SOURCE_DIR}/kernel/time/timer_table.cpp)
 add_cinux_test(net/net_socket ${CMAKE_SOURCE_DIR}/kernel/net/raw.cpp
+                          ${CMAKE_SOURCE_DIR}/kernel/fs/vfs.cpp
                           ${CMAKE_SOURCE_DIR}/kernel/net/local_socket.cpp
                           ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_itimer.cpp
                           ${CMAKE_SOURCE_DIR}/kernel/net/socket.cpp
@@ -152,6 +153,7 @@ add_cinux_arch_test(madt ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/platform/acpi/ma
 add_cinux_test(drivers/font)
 add_cinux_test(drivers/console)
 add_cinux_test(syscall/syscall_face ${CMAKE_SOURCE_DIR}/kernel/net/ifaces.cpp
+                           ${CMAKE_SOURCE_DIR}/kernel/fs/vfs.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_stat_record.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_uname.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_capability.cpp
@@ -180,6 +182,7 @@ add_cinux_test(syscall/syscall_face ${CMAKE_SOURCE_DIR}/kernel/net/ifaces.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/time/timer_table.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_mmap.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_pread.cpp
+                           ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_positioned.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_sigtimedwait.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_wait.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/wait_time.cpp
@@ -461,3 +464,19 @@ add_custom_target(test_kernel
     USES_TERMINAL
     COMMENT "Running kernel tests in QEMU..."
 )
+
+# Mount-table exclusion now uses the scheduler's tracked spin locks.
+foreach(mount_test vfs devfs device_model procfs input_node)
+    target_sources(test_${mount_test} PRIVATE
+        ${CMAKE_SOURCE_DIR}/kernel/proc/task.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/scheduler.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/futex.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/signals.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/sched_class.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/sync.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/proc/lockdep.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/mm/vma.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/fs/file_table.cpp
+        ${CMAKE_SOURCE_DIR}/kernel/syscall/uaccess.cpp
+        ${CMAKE_SOURCE_DIR}/test/framework/clock_host.cpp)
+endforeach()

@@ -17,6 +17,8 @@ public:
     Mutation& operator=(const Mutation&) = delete;
     /** @brief Publish the batch. @return False without publication on preparation failure. */
     bool      commit();
+    /** @brief Reject publication after a malformed block or inode was found. */
+    void      fail() { failed_ = true; }
     /** @brief Read through staged pages. @return Whether the read completed. */
     bool      read(driver::Lba first, void* sink, unsigned long bytes) {
         return batch_.read(first, sink, bytes);
@@ -35,5 +37,6 @@ private:
     driver::BlockCache::Batch batch_;
     base::Own<State>          before_;
     bool                      committed_ = false;
+    bool                      failed_    = false;
 };
 }

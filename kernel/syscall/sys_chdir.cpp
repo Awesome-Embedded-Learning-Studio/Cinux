@@ -2,10 +2,10 @@
 
 #include "cinux/memory.hpp"
 #include "cinux/result.hpp"
-#include "kernel/arch/irq_guard.hpp"
-#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
 
@@ -23,11 +23,12 @@ long long HandleChdir(const SyscallFrame& frame) {
     }
     const fs::FsView kFlat = kView.value();
 
-    const arch::IrqGuard           kGuard;
-    const base::Result<fs::FsNode> kNode = kFlat.ops->lookup(kFlat.self, kFlat.rest);
+    const auto kNode =
+        kFlat.ops->lookup_access(kFlat.self, kFlat.rest, proc::CurrentCredentials(), 1, true);
     if (!kNode.ok()) {
         return -ErrnoFrom(kNode.error());
     }
+    kFlat.ops->release(kFlat.self, kNode.value());
     if (kNode.value().type != fs::InodeType::kDirectory) {
         return -kEnotdir;
     }

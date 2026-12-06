@@ -23,7 +23,7 @@ Ext2::Mutation::~Mutation() {
     volume_.mutation_ = nullptr;
 }
 bool Ext2::Mutation::commit() {
-    committed_ = batch_.commit();
+    committed_ = !failed_ && batch_.commit();
     return committed_;
 }
 bool Ext2::read_storage(driver::Lba first, void* sink, unsigned long bytes) {

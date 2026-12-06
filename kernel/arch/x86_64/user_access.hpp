@@ -129,4 +129,30 @@ inline bool MoveUserBytes(unsigned long long kernel_address, unsigned long long 
     return user_access::MoveUserBytes(kernel_address, user_address, bytes);
 }
 
+/// Fault-contained atomic user-word update; expected receives the observed value.
+inline bool CompareExchangeUserWord(unsigned long long address, unsigned& expected,
+                                    unsigned desired) {
+    unsigned long verdict = 1;
+    if (UserWindowsArmed()) {
+        asm volatile(
+            "stac\n"
+            "1: lock cmpxchgl %3, (%2)\n"
+            "clac\n"
+            ".pushsection .ex_table,\"a\"\n.balign 16\n.quad 1b, 2f\n.popsection\n"
+            "jmp 3f\n2: clac\nxorq %0, %0\n3:\n"
+            : "+&r"(verdict), "+a"(expected)
+            : "r"(address), "r"(desired)
+            : "memory", "cc");
+    } else {
+        asm volatile(
+            "1: lock cmpxchgl %3, (%2)\n"
+            ".pushsection .ex_table,\"a\"\n.balign 16\n.quad 1b, 2f\n.popsection\n"
+            "jmp 3f\n2: xorq %0, %0\n3:\n"
+            : "+&r"(verdict), "+a"(expected)
+            : "r"(address), "r"(desired)
+            : "memory", "cc");
+    }
+    return verdict != 0;
+}
+
 }  // namespace cinux::arch

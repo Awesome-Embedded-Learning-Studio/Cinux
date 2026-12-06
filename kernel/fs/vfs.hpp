@@ -23,7 +23,6 @@
  */
 
 #pragma once
-
 #include <concepts>
 #include <cstdint>
 #include <string_view>
@@ -33,10 +32,11 @@
 #include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
-#include "cinux/spin_mutex.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/mount_lease.hpp"
+#include "kernel/fs/permissions.hpp"
+#include "kernel/proc/spinlock.hpp"
 
 namespace cinux::fs {
 
@@ -101,6 +101,9 @@ struct FsStat {
                                ///< zero otherwise.
     unsigned long long mtime;  ///< Modification time, Unix seconds; zero
                                ///< is honest for backends without a clock.
+    unsigned long long atime = 0;         ///< Last access, Unix seconds.
+    unsigned long long ctime = 0;         ///< Last metadata change, Unix seconds.
+    std::uint32_t      uid = 0, gid = 0;  ///< Persistent inode ownership.
 };
 
 /**
@@ -192,7 +195,7 @@ struct FsOps {
     /// to flush. Optional hook: EraseFs fills it only when the backend
     /// speaks it. Declared last so the positional aggregate in EraseFs
     /// stays untouched.
-    bool (*sync)(void* self)                                                                = nullptr;
+    bool (*sync)(void* self)                                                             = nullptr;
     /// Creates one file directly under the held directory node.
     base::Result<FsNode> (*make_file_at)(void* self, FsNode base, std::string_view name) = nullptr;
     /**
@@ -242,6 +245,23 @@ struct FsOps {
     base::Result<FsNode> (*lookup_held)(void* self, std::string_view path)               = nullptr;
     /// Create and return a retained node; atomic with unlink for mutable backends.
     base::Result<FsNode> (*make_file_held)(void* self, std::string_view path)            = nullptr;
+    /// Change file length without changing an open descriptor's cursor.
+    base::Result<void> (*resize)(void* self, FsNode node, unsigned long length)          = nullptr;
+    /// Held lookup preserving the final symlink.
+    base::Result<FsNode> (*lookup_nofollow)(void*, std::string_view)                     = nullptr;
+    /// Held relative lookup preserving the final symlink.
+    base::Result<FsNode> (*lookup_at_nofollow)(void*, FsNode, std::string_view)          = nullptr;
+    /// Held lookup checking search permissions and the requested final access.
+    base::Result<FsNode> (*lookup_access_at)(void*, FsNode, std::string_view, const Credentials&,
+                                             unsigned, bool)                             = nullptr;
+    base::Result<FsNode> (*lookup_access)(void*, std::string_view, const Credentials&, unsigned,
+                                          bool)                                          = nullptr;
+    /// Publish a file with its requested permissions, never a permissive intermediate mode.
+    base::Result<FsNode> (*create_file)(void*, std::string_view, unsigned)               = nullptr;
+    /// Publish a directory with its requested permissions.
+    base::Result<FsNode> (*create_directory)(void*, std::string_view, unsigned)          = nullptr;
+    /// Create one name through a held directory with its requested permissions.
+    base::Result<FsNode> (*create_file_at)(void*, FsNode, std::string_view, unsigned)    = nullptr;
 };
 
 /**
@@ -307,6 +327,11 @@ template <FileSystem Fs>
             return static_cast<Fs*>(self)->append(node, offset, source, count);
         };
     }
+    if constexpr (requires(Fs& backend, FsNode node) { backend.truncate(node, 0UL); }) {
+        ops.resize = [](void* self, FsNode node, unsigned long length) {
+            return static_cast<Fs*>(self)->truncate(node, length);
+        };
+    }
     if constexpr (requires(Fs& backend, FsNode node) { backend.truncate(node); }) {
         ops.truncate = [](void* self, FsNode node) {
             return static_cast<Fs*>(self)->truncate(node);
@@ -345,6 +370,98 @@ template <FileSystem Fs>
             return node;
         }
     };
+    ops.lookup_nofollow = [](void* self, std::string_view path) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires { backend.lookup_nofollow(path); }) {
+            return backend.lookup_nofollow(path);
+        } else {
+            return EraseFs<Fs>().lookup_held(self, path);
+        }
+    };
+    ops.lookup_at_nofollow = [](void* self, FsNode base,
+                                std::string_view path) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires { backend.lookup_at_nofollow(base, path); }) {
+            return backend.lookup_at_nofollow(base, path);
+        } else if constexpr (requires { backend.lookup_at(base, path); }) {
+            return backend.lookup_at(base, path);
+        } else {
+            return base::KernelError::kNotSupported;
+        }
+    };
+    ops.lookup_access_at = [](void* self, FsNode base, std::string_view path,
+                              const Credentials& credentials, unsigned mask,
+                              bool follow) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires {
+                          backend.lookup_access_at(base, path, credentials, mask, follow);
+                      }) {
+            return backend.lookup_access_at(base, path, credentials, mask, follow);
+        } else {
+            const auto erased = EraseFs<Fs>();
+            if (erased.lookup_at == nullptr) {
+                return base::KernelError::kNotSupported;
+            }
+            const auto node = follow ? erased.lookup_at(self, base, path)
+                                     : erased.lookup_at_nofollow(self, base, path);
+            if (!node.ok()) {
+                return node;
+            }
+            FsStat     metadata{};
+            const auto status = backend.stat(node.value(), metadata);
+            if (!status.ok() ||
+                !Allows(metadata.mode, metadata.uid, metadata.gid, credentials, mask)) {
+                erased.release(self, node.value());
+                return status.ok() ? base::KernelError::kPermissionDenied : status.error();
+            }
+            return node;
+        }
+    };
+    ops.lookup_access = [](void* self, std::string_view path, const Credentials& credentials,
+                           unsigned mask, bool follow) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires { backend.lookup_access(path, credentials, mask, follow); }) {
+            return backend.lookup_access(path, credentials, mask, follow);
+        } else {
+            const auto erased = EraseFs<Fs>();
+            auto       node =
+                follow ? erased.lookup_held(self, path) : erased.lookup_nofollow(self, path);
+            if (!node.ok()) {
+                return node;
+            }
+            FsStat     stat{};
+            const auto probed = backend.stat(node.value(), stat);
+            if (!probed.ok() || !Allows(stat.mode, stat.uid, stat.gid, credentials, mask)) {
+                erased.release(self, node.value());
+                return probed.ok() ? base::KernelError::kPermissionDenied : probed.error();
+            }
+            return node;
+        }
+    };
+    ops.create_file = [](void* self, std::string_view path, unsigned mode) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires { backend.make_file_held(path, mode); }) {
+            return backend.make_file_held(path, mode);
+        } else {
+            return EraseFs<Fs>().make_file_held(self, path);
+        }
+    };
+    ops.create_directory = [](void* self, std::string_view path,
+                              unsigned mode) -> base::Result<FsNode> {
+        auto& backend = *static_cast<Fs*>(self);
+        if constexpr (requires { backend.make_dir(path, mode); }) {
+            return backend.make_dir(path, mode);
+        } else {
+            return backend.make_dir(path);
+        }
+    };
+    if constexpr (requires(Fs& backend, FsNode base, std::string_view path) {
+                      backend.make_file_at(base, path, 0U);
+                  }) {
+        ops.create_file_at = [](void* self, FsNode base, std::string_view path, unsigned mode) {
+            return static_cast<Fs*>(self)->make_file_at(base, path, mode);
+        };
+    }
     ops.make_file_held = [](void* self, std::string_view path) -> base::Result<FsNode> {
         auto& backend = *static_cast<Fs*>(self);
         if constexpr (requires { backend.make_file_held(path); }) {
@@ -424,7 +541,7 @@ struct FsView {
  */
 class Vfs {
 public:
-    Vfs() = default;
+    constexpr Vfs() = default;
 
     Vfs(const Vfs&)            = delete;
     Vfs& operator=(const Vfs&) = delete;
@@ -522,6 +639,8 @@ public:
      * @ingroup       kernel_fs
      */
     [[nodiscard]] base::Result<FsView> resolve(std::string_view path) const;
+    [[nodiscard]] base::Result<FsView> resolve_as(std::string_view   path,
+                                                  const Credentials& credentials) const;
 
     /**
      * @brief Formats the live mount table in proc mounts format.
@@ -549,22 +668,56 @@ private:
     };
 
 public:
-    /// Flushes every backend that speaks sync; one refusal fails all.
+    /**
+     * @brief         Flushes every backend that speaks sync; one refusal fails all.
+     * @return        True when every flushed backend agreed, false when any refused.
+     * @note          Two steps on purpose: the table is snapshotted under
+     *                the guard, then each backend is flushed with neither
+     *                the guard held nor interrupts masked. A backend's
+     *                sync may sleep — ext2's write gate crosses queue
+     *                commands — and a sleeping call under this table's
+     *                spin lock is the death the ext2 header documents.
+     *                Each snapshot retains the mount's runtime lease, so
+     *                an unmount racing between snapshot and flush cannot
+     *                destroy a backend still being flushed; a null lease
+     *                means the backend's lifetime was never the table's
+     *                to spend.
+     * @since         0.9.1
+     * @ingroup       kernel_fs
+     */
     [[nodiscard]] bool sync_all() {
-        const arch::IrqGuard kIrq;
-        const auto           kGuard = gate_.guard();
-        bool ok = true;
-        slots_.for_each([&ok](unsigned long, const Slot& slot) {
-            if (slot.ops != nullptr && slot.ops->sync != nullptr) {
-                ok = slot.ops->sync(slot.self) && ok;
-            }
-        });
-        return ok;
+        struct Pending {
+            const FsOps*             ops{};
+            void*                    self{};
+            base::Shared<MountLease> lifetime;
+        };
+        Pending       pending[kMountMax];
+        unsigned long count = 0;
+        {
+            const arch::IrqGuard kIrq;
+            const auto           kGuard = gate_.guard();
+            slots_.for_each([&](unsigned long, const Slot& slot) {
+                if (slot.ops != nullptr && slot.ops->sync != nullptr) {
+                    pending[count].ops  = slot.ops;
+                    pending[count].self = slot.self;
+                    if (slot.lifetime != nullptr) {
+                        pending[count].lifetime = base::AdoptShared(*slot.lifetime);
+                    }
+                    ++count;
+                }
+            });
+        }
+        bool flushed = true;
+        for (unsigned long i = 0; i < count; ++i) {
+            flushed = pending[i].ops->sync(pending[i].self) && flushed;
+        }
+        return flushed;
     }
 
 private:
+    [[nodiscard]] base::Result<FsView>          route(std::string_view path) const;
     base::container::SlotTable<Slot, kMountMax> slots_;
-    mutable base::SpinMutex                     gate_;
+    mutable proc::Spinlock                      gate_{nullptr, "VFS mount table"};
 };
 
 }  // namespace cinux::fs

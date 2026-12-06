@@ -46,20 +46,19 @@ bool MarkPageShared(unsigned long root, unsigned long virtual_address) {
         return false;
     }
     const unsigned long kTarget = walk::EntryTarget(kLeaf);
-    // The ledger counts address spaces, not marks: a leaf that still
-    // carries write permission is joining its first companion, and that
-    // transition is the one retain a clone event adds.
-    Entry terms = cinux::arch::page::LeafTermsOf(kLeaf);
-    if (terms.has(kWritable)) {
-        RetainFrame(kTarget);
+    auto&                ledger  = Pmm::self();
+    const base::PhysAddr kPhysical{kTarget};
+    if (ledger.frame_shares(kPhysical) == 0 && !ledger.retain_frame(kPhysical)) {
+        return false;
     }
+    Entry terms  = cinux::arch::page::LeafTermsOf(kLeaf);
     terms        = (terms & ~kWritable) | kUser | kReadOnly;
     *kSlot.entry = cinux::arch::page::MakePageEntry(kTarget, terms);
     cinux::arch::space::InvalidatePage(virtual_address);
     return true;
 }
 
-bool MarkChildShared(unsigned long root, unsigned long virtual_address, bool parent_was_shared) {
+bool MarkChildShared(unsigned long root, unsigned long virtual_address) {
     using cinux::arch::page::Entry;
     using cinux::arch::page::kReadOnly;
     using cinux::arch::page::kUser;
@@ -75,11 +74,8 @@ bool MarkChildShared(unsigned long root, unsigned long virtual_address, bool par
         return false;
     }
     const unsigned long kTarget = walk::EntryTarget(kLeaf);
-    // A fresh clone just counted the companion on the parent's mark. A
-    // fork of a fork meets the parent already read-only, so the new
-    // child space is the one that grows the count here.
-    if (parent_was_shared) {
-        RetainFrame(kTarget);
+    if (!Pmm::self().retain_frame(base::PhysAddr{kTarget})) {
+        return false;
     }
     Entry terms = cinux::arch::page::LeafTermsOf(kLeaf);
     terms       = (terms & ~kWritable) | kUser | kReadOnly;

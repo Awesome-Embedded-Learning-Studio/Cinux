@@ -43,6 +43,13 @@
 #include "kernel/syscall/syscall_internal.hpp"
 #include "test_assert.hpp"
 
+namespace cinux::fs {
+Vfs& kernel_vfs() {
+    static Vfs mounts;
+    return mounts;
+}
+}  // namespace cinux::fs
+
 namespace cinux::syscall {
 
 // NOLINTNEXTLINE(misc-use-internal-linkage) the link stub must stay external
@@ -1360,4 +1367,74 @@ TEST("unix race: two host threads exchange ordered stream bytes under the real s
 
 int main() {
     return cinux::test::RunAll();
+}
+
+TEST("TCP poll: listener input data refill ACK space and half-close retain notifications") {
+    using namespace cinux::net;
+    StreamWiring        wiring;
+    TcpSocket           listener(wiring.tcp), client(wiring.tcp);
+    const SocketAddress address{.address = kLoopbackAddress, .port = 4461};
+    ASSERT_TRUE(listener.adopt_local(address).ok());
+    ASSERT_TRUE(listener.begin_listen(2).ok());
+    ASSERT_EQ(listener.poll_state(1).ready, 0);
+    ASSERT_TRUE(client.adopt_peer(address).ok());
+    ASSERT_EQ(client.poll_state(4).ready, 0);
+    wiring.stack.poll(32);
+    const auto listening = listener.poll_state(1);
+    ASSERT_EQ(listening.ready, 1);
+    ASSERT_NE(listening.input, 0ULL);
+    auto accepted = listener.accept_one();
+    ASSERT_TRUE(accepted.ok());
+    ASSERT_EQ(listener.poll_state(1).ready, 0);
+    const auto before_write = client.poll_state(4);
+    ASSERT_EQ(before_write.ready, 4);
+    unsigned char bytes[kTcpSendWindowBytes]{};
+    ASSERT_EQ(client.transmit(bytes, sizeof(bytes), {}).value(), sizeof(bytes));
+    ASSERT_EQ(client.poll_state(4).ready, 0);
+    ASSERT_EQ(client.transmit("x", 1, {}).error(), cinux::base::KernelError::kWouldBlock);
+    wiring.stack.poll(64);
+    // ACKs freed the send ring, but the peer has filled its receive window.
+    ASSERT_EQ(client.poll_state(4).ready, 0);
+    const auto first = accepted.value()->poll_state(1);
+    ASSERT_EQ(first.ready, 1);
+    ASSERT_EQ(accepted.value()->receive(bytes, sizeof(bytes), nullptr).value(), sizeof(bytes));
+    wiring.stack.poll(32);  // The read publishes a nonzero receive window to the peer.
+    const auto after_ack = client.poll_state(4);
+    ASSERT_EQ(after_ack.ready, 4);
+    ASSERT_TRUE(after_ack.output > before_write.output);
+    ASSERT_EQ(client.transmit("x", 1, {}).value(), 1UL);
+    wiring.stack.poll(32);
+    const auto refilled = accepted.value()->poll_state(1);
+    ASSERT_EQ(refilled.ready, 1);
+    ASSERT_TRUE(refilled.input > first.input);
+    ASSERT_EQ(accepted.value()->receive(bytes, 1, nullptr).value(), 1UL);
+    ASSERT_TRUE(client.shutdown_write().ok());
+    wiring.stack.poll(32);
+    const auto closed = accepted.value()->poll_state(0x2001);
+    ASSERT_EQ(closed.ready, 0x2001);
+    ASSERT_TRUE(closed.closure > refilled.closure);
+}
+
+TEST("UDP poll: per-socket generations survive refill without unrelated traffic") {
+    using namespace cinux::net;
+    Wiring              wiring;
+    UdpSocket           first(wiring.udp), second(wiring.udp), sender(wiring.udp);
+    const SocketAddress a{.address = kLoopbackAddress, .port = 7461};
+    const SocketAddress b{.address = kLoopbackAddress, .port = 7462};
+    ASSERT_TRUE(first.adopt_local(a).ok());
+    ASSERT_TRUE(second.adopt_local(b).ok());
+    ASSERT_EQ(sender.transmit("a", 1, a).value(), 1UL);
+    wiring.stack.poll(8);
+    const auto before = first.poll_state(1);
+    ASSERT_EQ(before.ready, 1);
+    ASSERT_EQ(sender.transmit("b", 1, b).value(), 1UL);
+    wiring.stack.poll(8);
+    ASSERT_EQ(first.poll_state(1).input, before.input);
+    char byte;
+    ASSERT_EQ(first.receive(&byte, 1, nullptr).value(), 1UL);
+    ASSERT_EQ(sender.transmit("c", 1, a).value(), 1UL);
+    wiring.stack.poll(8);
+    const auto after = first.poll_state(1);
+    ASSERT_EQ(after.ready, 1);
+    ASSERT_TRUE(after.input > before.input);
 }

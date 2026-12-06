@@ -16,62 +16,63 @@
  * @copyright Copyright (c) 2026
  */
 
+#include "kernel/arch/armv7/frame_bridge.hpp"
 #include "kernel/arch/armv7/syscall_numbers.hpp"
-#include "kernel/syscall/sys_exit.hpp"
-#include "kernel/syscall/sys_chdir.hpp"
-#include "kernel/syscall/sys_sigtimedwait.hpp"
-#include "kernel/syscall/sys_access.hpp"
-#include "kernel/syscall/sys_socket.hpp"
-#include "kernel/syscall/sys_stat.hpp"
 #include "kernel/arch/armv7/uart_input.hpp"
+#include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/boot/print.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/signals.hpp"
-#include "kernel/arch/armv7/user_trap.hpp"
-#include "kernel/arch/armv7/frame_bridge.hpp"
-#include "kernel/syscall/sys_clock.hpp"
-#include "kernel/syscall/sys_sendfile.hpp"
-#include "kernel/syscall/sys_msync.hpp"
-#include "kernel/syscall/sys_nanosleep.hpp"
-#include "kernel/syscall/sys_getcwd.hpp"
-#include "kernel/syscall/sys_id.hpp"
-#include "kernel/syscall/sys_kill.hpp"
-#include "kernel/syscall/sys_uname.hpp"
-#include "kernel/syscall/sys_signal.hpp"
-#include "kernel/syscall/sys_pgrp.hpp"
-#include "kernel/syscall/sys_pipe.hpp"
-#include "kernel/syscall/sys_fork.hpp"
-#include "kernel/syscall/sys_ppoll.hpp"
-#include "kernel/syscall/uaccess.hpp"
-#include "kernel/syscall/sys_wait.hpp"
-#include "kernel/syscall/sys_getrandom.hpp"
-#include "kernel/syscall/sys_prlimit.hpp"
-#include "kernel/syscall/sys_readlink.hpp"
-#include "kernel/syscall/sys_itimer.hpp"
-
+#include "kernel/syscall/sys_access.hpp"
 #include "kernel/syscall/sys_brk.hpp"
+#include "kernel/syscall/sys_chdir.hpp"
+#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/syscall/sys_clone.hpp"
 #include "kernel/syscall/sys_close.hpp"
+#include "kernel/syscall/sys_exec.hpp"
+#include "kernel/syscall/sys_exit.hpp"
+#include "kernel/syscall/sys_fcntl.hpp"
+#include "kernel/syscall/sys_fork.hpp"
+#include "kernel/syscall/sys_fstat.hpp"
+#include "kernel/syscall/sys_futex.hpp"
+#include "kernel/syscall/sys_getcwd.hpp"
+#include "kernel/syscall/sys_getdents.hpp"
 #include "kernel/syscall/sys_getpid.hpp"
 #include "kernel/syscall/sys_getppid.hpp"
+#include "kernel/syscall/sys_getrandom.hpp"
+#include "kernel/syscall/sys_id.hpp"
+#include "kernel/syscall/sys_ioctl.hpp"
+#include "kernel/syscall/sys_itimer.hpp"
+#include "kernel/syscall/sys_kill.hpp"
 #include "kernel/syscall/sys_lseek.hpp"
 #include "kernel/syscall/sys_mmap.hpp"
 #include "kernel/syscall/sys_mprotect.hpp"
-#include "kernel/syscall/sys_yield.hpp"
-#include "kernel/syscall/sys_fcntl.hpp"
-#include "kernel/syscall/sys_fstat.hpp"
-#include "kernel/syscall/sys_statx.hpp"
-#include "kernel/syscall/sys_getdents.hpp"
-#include "kernel/syscall/sys_ioctl.hpp"
+#include "kernel/syscall/sys_msync.hpp"
 #include "kernel/syscall/sys_munmap.hpp"
+#include "kernel/syscall/sys_nanosleep.hpp"
 #include "kernel/syscall/sys_open.hpp"
-#include "kernel/syscall/sys_clone.hpp"
 #include "kernel/syscall/sys_openat.hpp"
-#include "kernel/syscall/sys_read.hpp"
-#include "kernel/syscall/sys_exec.hpp"
+#include "kernel/syscall/sys_pgrp.hpp"
+#include "kernel/syscall/sys_pipe.hpp"
+#include "kernel/syscall/sys_positioned.hpp"
+#include "kernel/syscall/sys_ppoll.hpp"
+#include "kernel/syscall/sys_prlimit.hpp"
 #include "kernel/syscall/sys_probe.hpp"
-#include "kernel/syscall/sys_writev.hpp"
+#include "kernel/syscall/sys_read.hpp"
+#include "kernel/syscall/sys_readlink.hpp"
+#include "kernel/syscall/sys_sendfile.hpp"
 #include "kernel/syscall/sys_set_tid_address.hpp"
+#include "kernel/syscall/sys_signal.hpp"
+#include "kernel/syscall/sys_sigtimedwait.hpp"
+#include "kernel/syscall/sys_socket.hpp"
+#include "kernel/syscall/sys_stat.hpp"
+#include "kernel/syscall/sys_statx.hpp"
+#include "kernel/syscall/sys_uname.hpp"
+#include "kernel/syscall/sys_wait.hpp"
 #include "kernel/syscall/sys_write.hpp"
+#include "kernel/syscall/sys_writev.hpp"
+#include "kernel/syscall/sys_yield.hpp"
+#include "kernel/syscall/uaccess.hpp"
 
 namespace cinux::armv7 {
 void SeatReturnToKernel() __attribute__((noreturn));
@@ -146,18 +147,32 @@ long long HandleArmLlseek(const cinux::syscall::SyscallFrame& frame) {
     return 0;
 }
 
+// EABI aligns the pwrite64 offset pair to r4/r5; r3 is padding.
+long long HandleArmPwrite(const cinux::syscall::SyscallFrame& frame) {
+    auto adapted = frame;
+    adapted.r10  = (frame.r8 & 0xFFFFFFFFULL) | (frame.r9 << 32U);
+    return cinux::syscall::HandlePwrite(adapted);
+}
+
 const NeutralService kNeutralServices[] = {
-    {cinux::armv7::syscall_nr::kRead,   &cinux::syscall::HandleRead},
-    {cinux::armv7::syscall_nr::kWrite,  &cinux::syscall::HandleWrite},
-    {cinux::armv7::syscall_nr::kOpen,   &cinux::syscall::HandleOpen},
+    {186, &cinux::syscall::HandleSigaltstack},
+    {77, &cinux::syscall::HandleGetrusage},
+    {280, &cinux::syscall::HandleWaitid},
+    {92, &cinux::syscall::HandleTruncate},
+    {93, &cinux::syscall::HandleFtruncate},
+    {181, &HandleArmPwrite},
+    {362, &cinux::syscall::HandlePwritev},
+    {cinux::armv7::syscall_nr::kRead, &cinux::syscall::HandleRead},
+    {cinux::armv7::syscall_nr::kWrite, &cinux::syscall::HandleWrite},
+    {cinux::armv7::syscall_nr::kOpen, &cinux::syscall::HandleOpen},
     // The openat face: the neutral body serves relative seats too; the
     // old port shim only folded AT_FDCWD and refused the rest.
     {cinux::armv7::syscall_nr::kOpenAt, &cinux::syscall::HandleOpenat},
-    {cinux::armv7::syscall_nr::kStatx,  &cinux::syscall::HandleStatx},
+    {cinux::armv7::syscall_nr::kStatx, &cinux::syscall::HandleStatx},
     // The path-stat pair: 265 is the EABI 64-bit spelling glibc and
     // busybox ask for by name; the plain face answers the 32-bit one.
     {cinux::armv7::syscall_nr::kStat64, &cinux::syscall::HandleStat64},
-    {cinux::armv7::syscall_nr::kChdir,  &cinux::syscall::HandleChdir},
+    {cinux::armv7::syscall_nr::kChdir, &cinux::syscall::HandleChdir},
     // The signal poll: busybox init sweeps its pending set with a
     // zero-timeout rt_sigtimedwait each lap of the respawn loop.
     {cinux::armv7::syscall_nr::kRtSigtimedwait, &cinux::syscall::HandleRtSigtimedwait},
@@ -170,24 +185,24 @@ const NeutralService kNeutralServices[] = {
     // the same word.
     {cinux::armv7::syscall_nr::kGeteuid16, &cinux::syscall::HandleGeteuid},
     {cinux::armv7::syscall_nr::kFstatat64, &cinux::syscall::HandleNewfstatat},
-    {cinux::armv7::syscall_nr::kClose,  &cinux::syscall::HandleClose},
-    {cinux::armv7::syscall_nr::kLseek,  &cinux::syscall::HandleLseek},
+    {cinux::armv7::syscall_nr::kClose, &cinux::syscall::HandleClose},
+    {cinux::armv7::syscall_nr::kLseek, &cinux::syscall::HandleLseek},
     {cinux::armv7::syscall_nr::kGetPid, &cinux::syscall::HandleGetpid},
     // Parentage is the scheduler's bookkeeping, so the neutral face
     // answers it; the bring-up world that once owned a private parent
     // table is gone.
     {cinux::armv7::syscall_nr::kGetPpid, &cinux::syscall::HandleGetppid},
-    {cinux::armv7::syscall_nr::kBrk,    &cinux::syscall::HandleBrk},
-    {cinux::armv7::syscall_nr::kMmap,   &cinux::syscall::HandleMmap},
+    {cinux::armv7::syscall_nr::kBrk, &cinux::syscall::HandleBrk},
+    {cinux::armv7::syscall_nr::kMmap, &cinux::syscall::HandleMmap},
     // EABI spells mmap with a page-granular offset under its own number;
     // the adapter scales it once and the neutral face sees bytes, as the
     // first port describes them.
     {cinux::armv7::syscall_nr::kMmap2, &cinux::armv7::HandleMmap2},
-    {cinux::armv7::syscall_nr::kMprotect,      &cinux::syscall::HandleMprotect},
-    {cinux::armv7::syscall_nr::kWritev,        &cinux::syscall::HandleWritev},
+    {cinux::armv7::syscall_nr::kMprotect, &cinux::syscall::HandleMprotect},
+    {cinux::armv7::syscall_nr::kWritev, &cinux::syscall::HandleWritev},
     {cinux::armv7::syscall_nr::kSetTidAddress, &cinux::syscall::HandleSetTidAddress},
-    {cinux::armv7::syscall_nr::kSetRobustList, &cinux::syscall::HandleUnsupportedProbe},
-    {cinux::armv7::syscall_nr::kRseq,          &cinux::syscall::HandleUnsupportedProbe},
+    {cinux::armv7::syscall_nr::kSetRobustList, &cinux::syscall::HandleSetRobustList},
+    {cinux::armv7::syscall_nr::kRseq, &cinux::syscall::HandleUnsupportedProbe},
     {cinux::armv7::syscall_nr::kMunmap, &cinux::syscall::HandleMunmap},
     {cinux::armv7::syscall_nr::kIoctl, &cinux::syscall::HandleIoctl},
     {cinux::armv7::syscall_nr::kFcntl, &cinux::syscall::HandleFcntl},
@@ -208,37 +223,37 @@ const NeutralService kNeutralServices[] = {
     // thinner fork-only spelling of its own.
     {cinux::armv7::syscall_nr::kClone, &cinux::armv7::HandleArmClone},
     {cinux::armv7::syscall_nr::kVfork, &cinux::syscall::HandleFork},
-    {cinux::armv7::syscall_nr::kPoll,           &cinux::syscall::HandlePoll},
-    {cinux::armv7::syscall_nr::kPpoll,          &cinux::syscall::HandlePpoll},
+    {cinux::armv7::syscall_nr::kPoll, &cinux::syscall::HandlePoll},
+    {cinux::armv7::syscall_nr::kPpoll, &cinux::syscall::HandlePpoll},
     // 263 asks in the native shape the neutral writer now honours by
     // itself; 403 is the time64 spelling, two eight-byte words.
     // The sleep pair: 162 is the native spelling, 407 the EABI one that
     // carries the clock id and flags first. A shell's sleep, a paced loop
     // and any backoff timer come through one of these.
-    {cinux::armv7::syscall_nr::kSleep,          &cinux::syscall::HandleNanosleep},
+    {cinux::armv7::syscall_nr::kSleep, &cinux::syscall::HandleNanosleep},
     {cinux::armv7::syscall_nr::kClockNanosleep, &cinux::syscall::HandleClockNanosleep},
-    {cinux::armv7::syscall_nr::kClockGettime,   &cinux::syscall::HandleClockGettime},
+    {cinux::armv7::syscall_nr::kClockGettime, &cinux::syscall::HandleClockGettime},
     {cinux::armv7::syscall_nr::kClockGettime64, &cinux::syscall::HandleClockGettime64},
-    {cinux::armv7::syscall_nr::kSetsid,         &cinux::syscall::HandleSetsid},
-    {cinux::armv7::syscall_nr::kSetpgid,        &cinux::syscall::HandleSetpgid},
-    {cinux::armv7::syscall_nr::kGetpgid,        &cinux::syscall::HandleGetpgid},
-    {cinux::armv7::syscall_nr::kGetsid,         &cinux::syscall::HandleGetsid},
-    {cinux::armv7::syscall_nr::kGetpgrp,        &cinux::syscall::HandleGetpgrp},
-    {cinux::armv7::syscall_nr::kDup,            &cinux::syscall::HandleDup},
-    {cinux::armv7::syscall_nr::kDup2,           &cinux::syscall::HandleDup2},
-    {cinux::armv7::syscall_nr::kPipe,           &cinux::syscall::HandlePipe},
-    {cinux::armv7::syscall_nr::kPipe2,          &cinux::syscall::HandlePipe2},
-    {cinux::armv7::syscall_nr::kKill,           &cinux::syscall::HandleKill},
-    {cinux::armv7::syscall_nr::kRtSigaction,    &cinux::syscall::HandleRtSigaction},
-    {cinux::armv7::syscall_nr::kRtSigprocmask,  &cinux::syscall::HandleRtSigprocmask},
-    {cinux::armv7::syscall_nr::kSigreturn,      &cinux::syscall::HandleArmSigreturn},
-    {cinux::armv7::syscall_nr::kRtSigreturn,    &cinux::syscall::HandleRtSigreturn},
-    {cinux::armv7::syscall_nr::kUname,          &cinux::syscall::HandleUname},
-    {cinux::armv7::syscall_nr::kGetcwd,         &cinux::syscall::HandleGetcwd},
-    {cinux::armv7::syscall_nr::kGetuid32,       &cinux::syscall::HandleGetuid},
-    {cinux::armv7::syscall_nr::kGetgid32,       &cinux::syscall::HandleGetgid},
-    {cinux::armv7::syscall_nr::kGeteuid32,      &cinux::syscall::HandleGeteuid},
-    {cinux::armv7::syscall_nr::kGetegid32,      &cinux::syscall::HandleGetegid},
+    {cinux::armv7::syscall_nr::kSetsid, &cinux::syscall::HandleSetsid},
+    {cinux::armv7::syscall_nr::kSetpgid, &cinux::syscall::HandleSetpgid},
+    {cinux::armv7::syscall_nr::kGetpgid, &cinux::syscall::HandleGetpgid},
+    {cinux::armv7::syscall_nr::kGetsid, &cinux::syscall::HandleGetsid},
+    {cinux::armv7::syscall_nr::kGetpgrp, &cinux::syscall::HandleGetpgrp},
+    {cinux::armv7::syscall_nr::kDup, &cinux::syscall::HandleDup},
+    {cinux::armv7::syscall_nr::kDup2, &cinux::syscall::HandleDup2},
+    {cinux::armv7::syscall_nr::kPipe, &cinux::syscall::HandlePipe},
+    {cinux::armv7::syscall_nr::kPipe2, &cinux::syscall::HandlePipe2},
+    {cinux::armv7::syscall_nr::kKill, &cinux::syscall::HandleKill},
+    {cinux::armv7::syscall_nr::kRtSigaction, &cinux::syscall::HandleRtSigaction},
+    {cinux::armv7::syscall_nr::kRtSigprocmask, &cinux::syscall::HandleRtSigprocmask},
+    {cinux::armv7::syscall_nr::kSigreturn, &cinux::syscall::HandleArmSigreturn},
+    {cinux::armv7::syscall_nr::kRtSigreturn, &cinux::syscall::HandleRtSigreturn},
+    {cinux::armv7::syscall_nr::kUname, &cinux::syscall::HandleUname},
+    {cinux::armv7::syscall_nr::kGetcwd, &cinux::syscall::HandleGetcwd},
+    {cinux::armv7::syscall_nr::kGetuid32, &cinux::syscall::HandleGetuid},
+    {cinux::armv7::syscall_nr::kGetgid32, &cinux::syscall::HandleGetgid},
+    {cinux::armv7::syscall_nr::kGeteuid32, &cinux::syscall::HandleGeteuid},
+    {cinux::armv7::syscall_nr::kGetegid32, &cinux::syscall::HandleGetegid},
     // The exec face: the neutral builder stages the disk's program,
     // swaps the address space, and rewrites the frame; the bridge
     // below carries the new entry into the trap.
@@ -252,18 +267,18 @@ const NeutralService kNeutralServices[] = {
     // names its threads through prctl, and follows a link through
     // readlinkat. Refusing any of them makes a real program either give
     // up on a feature or fall back to a probe this port never needed.
-    {cinux::armv7::syscall_nr::kGetrandom,  &cinux::syscall::HandleGetrandom},
-    {cinux::armv7::syscall_nr::kPrctl,      &cinux::syscall::HandlePrctl},
+    {cinux::armv7::syscall_nr::kGetrandom, &cinux::syscall::HandleGetrandom},
+    {cinux::armv7::syscall_nr::kPrctl, &cinux::syscall::HandlePrctl},
     {cinux::armv7::syscall_nr::kReadlinkat, &cinux::syscall::HandleReadlinkat},
     // The volume's init ladder: busybox init arms an interval timer for
     // its respawn pacing, su follows a link through readlink and walks
     // its group list in the 32-bit spelling. The reboot number stays
     // refused for now: the neutral handler powers off through ACPI,
     // which this port does not own.
-    {cinux::armv7::syscall_nr::kReadlink,    &cinux::syscall::HandleReadlink},
-    {cinux::armv7::syscall_nr::kSetitimer,   &cinux::syscall::HandleSetitimer},
-    {cinux::armv7::syscall_nr::kGetgroups,   &cinux::syscall::HandleGetgroups},
-    {cinux::armv7::syscall_nr::kSetgroups,   &cinux::syscall::HandleSetgroups},
+    {cinux::armv7::syscall_nr::kReadlink, &cinux::syscall::HandleReadlink},
+    {cinux::armv7::syscall_nr::kSetitimer, &cinux::syscall::HandleSetitimer},
+    {cinux::armv7::syscall_nr::kGetgroups, &cinux::syscall::HandleGetgroups},
+    {cinux::armv7::syscall_nr::kSetgroups, &cinux::syscall::HandleSetgroups},
     {cinux::armv7::syscall_nr::kGetgroups32, &cinux::syscall::HandleGetgroups},
     {cinux::armv7::syscall_nr::kSetgroups32, &cinux::syscall::HandleSetgroups},
     // The transfer face: cat and cp's fast path moves card bytes to the
@@ -272,7 +287,7 @@ const NeutralService kNeutralServices[] = {
     {cinux::armv7::syscall_nr::kMsync, &cinux::syscall::HandleMsync},
     // The pre-time64 ceilings call, in this ABI's two-word record shape.
     {cinux::armv7::syscall_nr::kGetrlimit, &HandleArmGetrlimit},
-    {cinux::armv7::syscall_nr::kLlseek,     &HandleArmLlseek},
+    {cinux::armv7::syscall_nr::kLlseek, &HandleArmLlseek},
 };
 
 const NeutralService* find_neutral_service(unsigned long number) {

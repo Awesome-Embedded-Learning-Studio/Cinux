@@ -1,10 +1,11 @@
 #include <stdint.h>
 
 #include <initializer_list>
+#include <memory>
 
-#include "framework.hpp"
 #include "cinux/addr.hpp"
 #include "cinux/literal_types.hpp"
+#include "framework.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/boot/boot_info.hpp"
 #include "kernel/mm/pmm.hpp"
@@ -37,6 +38,15 @@ cinux::boot::BootInfo make_info(std::initializer_list<cinux::boot::E820Entry> en
     return info;
 }
 
+bool retain_times(Pmm& pmm, const PhysAddr& frame, unsigned int times) {
+    for (unsigned int mapping = 0; mapping < times; ++mapping) {
+        if (!pmm.retain_frame(frame)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void run_last_release_ladder(Pmm& pmm, const PhysAddr& first, const PhysAddr& second) {
     ASSERT_TRUE(pmm.release_frame(second) == 1);
     ASSERT_TRUE(pmm.release_frame(first) == 1);
@@ -55,7 +65,8 @@ TEST("pmm: constants are pinned") {
 }
 
 TEST("pmm: low megabyte stays out of the ledger") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info(
         {make_entry(0, 128_KiB, 1), make_entry(128_KiB, 896_KiB, 2), make_entry(1_MiB, 4_MiB, 1)},
         2_MiB, 8_KiB)));
@@ -65,7 +76,8 @@ TEST("pmm: low megabyte stays out of the ledger") {
 }
 
 TEST("pmm: order runs respect kernel holes") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(1_MiB, 4_MiB, 1)}, 2_MiB, 8_KiB)));
     unsigned long const kAfterKernel = 2_MiB + 8_KiB;
     ASSERT_TRUE(pmm.allocate_pages(9) == PhysAddr{kAfterKernel});
@@ -76,7 +88,8 @@ TEST("pmm: order runs respect kernel holes") {
 }
 
 TEST("pmm: order bounds are refused") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(1_MiB, 4_MiB, 1)}, 2_MiB, 8_KiB)));
     ASSERT_TRUE(pmm.allocate_pages(-1) == PhysAddr{});
     ASSERT_TRUE(pmm.allocate_pages(10) == PhysAddr{});
@@ -84,7 +97,8 @@ TEST("pmm: order bounds are refused") {
 }
 
 TEST("pmm: every free page is reachable exactly once") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(1_MiB, 4_MiB, 1)}, 2_MiB, 8_KiB)));
     unsigned long taken = 0;
     while (true) {
@@ -99,14 +113,16 @@ TEST("pmm: every free page is reachable exactly once") {
 }
 
 TEST("pmm: ram above 4G joins the ledger up to the cap") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(4_GiB, 16_GiB, 1)}, 2_MiB, 8_KiB)));
     ASSERT_TRUE(pmm.managed_page_count() == (16_GiB - 4_GiB) / 4_KiB);
     ASSERT_TRUE(pmm.allocate_page() == PhysAddr{4_GiB});
 }
 
 TEST("pmm: a map with no usable ram allocates nothing") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(
         make_info({make_entry(0, 128_KiB, 2), make_entry(1_MiB, 4_MiB, 3)}, 2_MiB, 8_KiB)));
     ASSERT_TRUE(pmm.managed_page_count() == 0);
@@ -115,29 +131,28 @@ TEST("pmm: a map with no usable ram allocates nothing") {
 }
 
 TEST("pmm: neighboring frames keep independent share counts") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(1_MiB, 4_MiB, 1)}, 2_MiB, 8_KiB)));
     const PhysAddr kFirst  = pmm.allocate_page();
     const PhysAddr kSecond = pmm.allocate_page();
     ASSERT_TRUE(kFirst != PhysAddr{});
     ASSERT_TRUE(kSecond != PhysAddr{});
-    for (unsigned int mapping = 0; mapping < 4; ++mapping) {
-        pmm.retain_frame(kFirst);
-    }
-    pmm.retain_frame(kSecond);
-    pmm.retain_frame(kSecond);
+    ASSERT_TRUE(retain_times(pmm, kFirst, 4));
+    ASSERT_TRUE(retain_times(pmm, kSecond, 2));
     ASSERT_TRUE(pmm.release_frame(kFirst) == 3);
     ASSERT_TRUE(pmm.release_frame(kFirst) == 2);
     run_last_release_ladder(pmm, kFirst, kSecond);
 }
 
 TEST("pmm: share counts work for frames past 4 MiB") {
-    Pmm pmm{};
+    auto  storage = std::make_unique<Pmm>();
+    auto& pmm     = *storage;
     ASSERT_TRUE(pmm.init(make_info({make_entry(8_MiB, 16_MiB, 1)}, 2_MiB, 8_KiB)));
     const PhysAddr kHigh = pmm.allocate_page();
     ASSERT_TRUE(kHigh == PhysAddr{8_MiB});
-    pmm.retain_frame(kHigh);
-    pmm.retain_frame(kHigh);
+    ASSERT_TRUE(pmm.retain_frame(kHigh));
+    ASSERT_TRUE(pmm.retain_frame(kHigh));
     ASSERT_TRUE(pmm.release_frame(kHigh) == 1);
     ASSERT_TRUE(pmm.release_frame(kHigh) == 0);
     ASSERT_TRUE(pmm.release_frame(kHigh) == 0);

@@ -28,6 +28,10 @@ namespace cinux::syscall {
  * @ingroup       kernel_syscall
  */
 long long HandleStat(const SyscallFrame& frame);
+/// Stat the final symlink itself.
+long long HandleLstat(const SyscallFrame& frame);
+/// Stat an already folded path without following its final symlink.
+long long StatPathNoFollow(const char* path, unsigned long long destination);
 
 /**
  * @brief         Copy metadata for a folded kernel path to user storage.
@@ -54,7 +58,7 @@ long long HandleStat64(const SyscallFrame& frame);
  * @ingroup       kernel_syscall
  */
 long long StatPathAt(unsigned long long descriptor, const char* relative,
-                     unsigned long long destination);
+                     unsigned long long destination, bool follow = true);
 
 /**
  * @brief         Fills one caller-visible stat record from an internal

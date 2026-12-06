@@ -207,6 +207,66 @@ long long WakeUserWord(unsigned long long uaddr, unsigned long long count, unsig
     return woken;
 }
 
+void ReleaseRobustList(Task& dying) {
+    const auto head_address = dying.robust_list;
+    dying.robust_list       = 0;
+    if (head_address == 0) {
+        return;
+    }
+    struct Head {
+        unsigned long next;
+        long          offset;
+        unsigned long pending;
+    } head{};
+    if (!syscall::uaccess::CopyFromUser(&head, head_address, sizeof(head))) {
+        return;
+    }
+    constexpr unsigned kOwnerDied = 0x40000000U, kWaiters = 0x80000000U, kTidMask = 0x3fffffffU;
+    const auto         release = [&](unsigned long entry) {
+        if ((entry & 1U) != 0) {
+            return;
+        }  // PI requires a separate kernel lock owner protocol.
+        const auto address = entry + static_cast<unsigned long>(head.offset);
+        if ((address & 3U) != 0) {
+            return;
+        }
+        for (unsigned retry = 0; retry < 128; ++retry) {
+            unsigned observed = 0;
+            if (!syscall::uaccess::CopyFromUser(&observed, address, sizeof(observed)) ||
+                (observed & kTidMask) != dying.pid) {
+                return;
+            }
+            const unsigned desired  = (observed & kWaiters) | kOwnerDied;
+            unsigned       expected = observed;
+            if (!syscall::uaccess::CompareExchangeWord(address, expected, desired)) {
+                return;
+            }
+            if (expected == observed) {
+                if ((observed & kWaiters) != 0) {
+                    static_cast<void>(WakeUserWord(address, 1));
+                }
+                return;
+            }
+        }
+    };
+    auto entry = head.next;
+    // Corrupt cycles and untrusted lengths must not stall task teardown.
+    for (unsigned count = 0; entry != head_address && entry != 0 && count < 2048; ++count) {
+        const auto    plain = entry & ~1UL;
+        unsigned long next  = 0;
+        if (!syscall::uaccess::CopyFromUser(&next, plain, sizeof(next))) {
+            break;
+        }
+        if (entry != head.pending) {
+            release(entry);
+        }
+        entry = next;
+    }
+    if (head.pending != 0 && head.pending != head_address) {
+        release(head.pending);
+    }
+}
+
 void ClearTidWord(Task& dying) {
     const unsigned long long kWord          = dying.clear_child_tid;
     dying.clear_child_tid                   = 0;

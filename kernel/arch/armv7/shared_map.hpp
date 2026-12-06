@@ -36,7 +36,9 @@ namespace cinux::armv7 {
  */
 inline bool MapSharedFrame(cinux::mm::AddressSpace& space, unsigned long virtual_address,
                            unsigned long physical) {
-    cinux::mm::cow::RetainFrame(physical);
+    if (!cinux::mm::cow::RetainFrame(physical)) {
+        return false;
+    }
     if (!space.map_user(virtual_address, physical,
                         cinux::arch::page::kUser | cinux::arch::page::kReadOnly)) {
         cinux::mm::cow::ReleaseFrame(physical);

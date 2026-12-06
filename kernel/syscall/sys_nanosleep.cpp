@@ -57,7 +57,10 @@ long long HandleNanosleep(const SyscallFrame& frame) {
 }
 
 long long HandleClockNanosleep(const SyscallFrame& frame) {
-    if (frame.rdi > 1 || frame.rsi > 1) {
+    if (frame.rdi == 2 || frame.rdi == 3 || frame.rdi == 4) {
+        return -kEopnotsupp;
+    }
+    if ((frame.rdi != 0 && frame.rdi != 1 && frame.rdi != 7) || frame.rsi > 1) {
         return -kEinval;
     }
     if (frame.rsi == 0) {

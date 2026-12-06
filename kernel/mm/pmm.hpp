@@ -34,7 +34,7 @@ namespace cinux::mm {
  * @brief   One ledger over the machine's usable RAM.
  * @note    The bitmap storage is a member, so a Pmm is about half a
  *          megabyte of .bss at the current 16 GiB ceiling, and the
- *          frame-share counts add one byte per governed page — the
+ *          frame-share counts add two bytes per governed page — the
  *          teaching shape of struct page's refcount, one cell per
  *          frame; place instances in static storage, not on small
  *          stacks.
@@ -106,16 +106,21 @@ public:
      * @brief         Counts one more mapping sharing this frame.
      *
      * @param[in]     phys   The frame gaining a shareholder.
+     * @return        true when the count went up, false when the frame
+     *                already sits at the counter's ceiling.
      * @note          Copy-on-write's marking half: a frame mapped at
      *                several addresses, or by several address spaces,
      *                carries one count per mapping. Frames nothing
-     *                shared sit at zero and never enter the count.
+     *                shared sit at zero and never enter the count. A
+     *                refusal is a refusal to count, not to map: the
+     *                caller unwinds its own step and the fault or fork
+     *                fails the way any other out-of-resource step does.
      * @warning       None
      * @throws        None
-     * @since         0.3.0
+     * @since         0.9.1
      * @ingroup       kernel_mm
      */
-    void retain_frame(PhysAddr phys);
+    [[nodiscard]] bool retain_frame(PhysAddr phys);
 
     /**
      * @brief         Counts one fewer mapping and reports the company left.
@@ -144,7 +149,9 @@ private:
 
     cinux::base::bit::Bitmap   bitmap_;
     cinux::base::bit::WordMask words_[kPmmBitmapWords] = {};
-    unsigned char              shares_[kPmmTotalPages] = {};
+    /// Share counts, one cell per governed frame, widened from a byte
+    /// after a 255-share fork chain reached the old ceiling as a panic.
+    unsigned short             shares_[kPmmTotalPages] = {};
     unsigned long              managed_pages_          = 0;
 };
 }  // namespace cinux::mm

@@ -15,6 +15,8 @@
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::syscall {
+/// Report sampled CPU execution for self, thread, or waited children.
+long long HandleGetrusage(const SyscallFrame& frame);
 
 /**
  * @brief         Block until one child exits, then retire it.

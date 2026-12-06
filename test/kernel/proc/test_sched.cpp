@@ -19,12 +19,13 @@
 #include "kernel/proc/clone.hpp"
 #include "kernel/proc/fork.hpp"
 #include "kernel/proc/futex.hpp"
-#include "kernel/syscall/sys_clock.hpp"
 #include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/sync.hpp"
 #include "kernel/proc/task.hpp"
+#include "kernel/syscall/signal.hpp"
+#include "kernel/syscall/sys_clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/time/tick.hpp"
 #include "test/mock/file_refs.hpp"
@@ -1189,4 +1190,55 @@ TEST("thread: a group member exits to reclaim and answers no wait") {
     ASSERT_EQ(g_thr_receipt_code, 9LL);
     ASSERT_TRUE(!g_thr_thread_reaped);
     ASSERT_EQ(scheduler.offspring_count(), 0ULL);
+}
+
+namespace {
+bool               g_job_events_ok = false;
+unsigned long long g_job_cpu_ticks = 0;
+void               job_control_child() {
+    auto& scheduler = cinux::proc::Scheduler::self();
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+        const auto until = cinux::time::Tick::self().since_boot() + 4;
+        while (cinux::time::Tick::self().since_boot() < until) {
+            asm volatile("pause" ::: "memory");
+        }
+        scheduler.stop_current(cinux::syscall::kSigTstp);
+    }
+    scheduler.exit_current(42 << 8);
+}
+void job_control_parent() {
+    auto& scheduler = cinux::proc::Scheduler::self();
+    auto* child     = cinux::proc::TaskBuilder{}
+                          .set_entry(job_control_child)
+                          .set_name("job_child")
+                          .set_parent(*scheduler.current())
+                          .build();
+    cinux::base::safety::Check(child != nullptr, "job child allocation failed");
+    scheduler.seat(*child);
+    const auto pid  = child->pid;
+    bool       okay = true;
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+        cinux::proc::ChildReceipt receipt{};
+        okay = scheduler.wait_child(pid, false, receipt, 2) && receipt.pid == pid &&
+               receipt.code == ((cinux::syscall::kSigTstp << 8) | 0x7f) && !receipt.reaped && okay;
+        scheduler.resume(*child);
+        okay = scheduler.wait_child(pid, true, receipt, 8) && receipt.code == 0xffff &&
+               !receipt.reaped && okay;
+    }
+    cinux::proc::ChildReceipt receipt{};
+    okay            = scheduler.wait_child(pid, false, receipt) && receipt.code == (42 << 8) &&
+                      receipt.reaped && okay;
+    g_job_cpu_ticks = receipt.cpu_ticks;
+    g_job_events_ok = okay && scheduler.current()->children_cpu_ticks >= receipt.cpu_ticks;
+    scheduler.exit_current();
+}
+}
+TEST("wait: real stops wake the parent twice and exited child reports sampled CPU work") {
+    g_job_events_ok = false;
+    g_job_cpu_ticks = 0;
+    seat_built(
+        cinux::proc::TaskBuilder{}.set_entry(job_control_parent).set_name("job_parent").build());
+    cinux::proc::Scheduler::self().run_until_done();
+    ASSERT_TRUE(g_job_events_ok);
+    ASSERT_TRUE(g_job_cpu_ticks >= 6);
 }

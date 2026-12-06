@@ -11,7 +11,7 @@
  */
 
 #pragma once
-
+#include "kernel/fs/poll_state.hpp"
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::fs {
@@ -25,6 +25,7 @@ inline constexpr unsigned int kPollIn  = 0x0001U;
 inline constexpr unsigned int kPollOut = 0x0004U;
 inline constexpr unsigned int kPollErr = 0x0008U;
 inline constexpr unsigned int kPollHup = 0x0010U;
+inline constexpr unsigned int kPollRdhup = 0x2000U;  ///< Peer shut down its write direction.
 
 
 /**
@@ -32,6 +33,8 @@ inline constexpr unsigned int kPollHup = 0x0010U;
  * @return Readiness bits for the requested events.
  */
 unsigned short PollOpen(const fs::OpenFile* file, unsigned int events);
+/// Return true for backends providing durable edge notification generations.
+bool           PollOpenState(const fs::OpenFile* file, unsigned int events, fs::PollState& state);
 
 /**
  * @brief         ppoll(ufds, nfds, timeout, sigmask): wait until some

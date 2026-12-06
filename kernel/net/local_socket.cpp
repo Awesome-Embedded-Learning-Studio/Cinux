@@ -23,6 +23,7 @@ struct Datagram {
 };
 
 struct Channel : base::RefCount<> {
+    fs::PollState                                                    notifications[2]{};
     base::container::RingQueue<unsigned char, kLocalStreamBytes + 1> streams[2];
     base::container::RingQueue<Datagram, kLocalQueue + 1>            datagrams[2];
     bool                                                             closed[2]{};
@@ -30,6 +31,7 @@ struct Channel : base::RefCount<> {
 };
 
 struct LocalState : base::RefCount<> {
+    fs::PollState                                                     notifications{};
     SocketAddress                                                     local{.family = kAfUnix};
     SocketAddress                                                     peer{.family = kAfUnix};
     base::Shared<Channel>                                             channel;
@@ -91,6 +93,7 @@ base::Result<unsigned long> send_datagram(const LocalState& state, const void* s
         if (!state.channel->datagrams[1 - state.side].push(message)) {
             return base::KernelError::kWouldBlock;
         }
+        ++state.channel->notifications[1 - state.side].input;
         return count;
     }
     const auto& target =
@@ -102,6 +105,7 @@ base::Result<unsigned long> send_datagram(const LocalState& state, const void* s
     if (!kPeer->messages.push(message)) {
         return base::KernelError::kWouldBlock;
     }
+    ++kPeer->notifications.input;
     return count;
 }
 
@@ -124,6 +128,8 @@ public:
             if (state_->channel.holds()) {
                 state_->channel->closed[state_->side]       = true;
                 state_->channel->write_closed[state_->side] = true;
+                ++state_->channel->notifications[1 - state_->side].closure;
+                ++state_->channel->notifications[1 - state_->side].input;
             }
             for (Binding*& binding : world.bindings) {
                 if (binding != nullptr && binding->state.get() == state_.get()) {
@@ -154,6 +160,8 @@ public:
         peer.state_->connected = true;
         peer.state_->side      = 1;
         peer.state_->peer      = state_->local;
+        ++channel->notifications[0].output;
+        ++channel->notifications[1].output;
     }
 
     base::Result<unsigned long> receive(void* sink, unsigned long count,
@@ -166,8 +174,16 @@ public:
             Datagram message;
             auto&    queue = state_->channel.holds() ? state_->channel->datagrams[state_->side]
                                                      : state_->messages;
+            const bool was_full = queue.count() == kLocalQueue;
             if (!queue.pop(message)) {
                 return base::KernelError::kWouldBlock;
+            }
+            if (was_full) {
+                if (state_->channel.holds()) {
+                    ++state_->channel->notifications[1 - state_->side].output;
+                } else {
+                    ++state_->notifications.output;
+                }
             }
             const auto kBytes = std::min(count, message.bytes);
             base::CopyBytes(sink, message.payload, kBytes);
@@ -182,8 +198,12 @@ public:
         auto&         channel = *state_->channel;
         auto*         out     = static_cast<unsigned char*>(sink);
         unsigned long bytes   = 0;
+        const bool    was_full = channel.streams[state_->side].count() == kLocalStreamBytes;
         while (bytes < count && channel.streams[state_->side].pop(out[bytes])) {
             ++bytes;
+        }
+        if (was_full && bytes != 0) {
+            ++channel.notifications[1 - state_->side].output;
         }
         if (from != nullptr) {
             *from = state_->peer;
@@ -214,6 +234,9 @@ public:
         }
         if (count != 0 && written == 0) {
             return base::KernelError::kWouldBlock;
+        }
+        if (written != 0) {
+            ++channel.notifications[1 - state_->side].input;
         }
         return written;
     }
@@ -277,6 +300,7 @@ public:
         accepted_socket->state_->local = kListener->local;
         pair_with(*accepted_socket, channel);
         kListener->accepted.push(std::move(accepted));
+        ++kListener->notifications.input;
         return {};
     }
 
@@ -298,18 +322,26 @@ public:
     [[nodiscard]] bool holds_input() const override { return (poll_events(1U) & 1U) != 0; }
 
     [[nodiscard]] unsigned short poll_events(unsigned int events) const override {
+        return poll_state(events).ready;
+    }
+    [[nodiscard]] fs::PollState poll_state(unsigned int events) const override {
         const auto   kGuard = LocalWorld::self().gate.guard();
         unsigned int answer = 0;
         bool         input  = state_->listening ? state_->accepted.count() != 0 : false;
         bool         output = !state_->listening;
+        auto         notifications = state_->notifications;
         if (state_->channel.holds()) {
             const auto& channel = *state_->channel;
             const auto  kSide   = state_->side;
+            notifications       = channel.notifications[kSide];
             input  = type() == kSockStream
                          ? channel.streams[kSide].count() != 0 || channel.write_closed[1 - kSide]
                          : channel.datagrams[kSide].count() != 0;
             output = type() == kSockStream ? channel.streams[1 - kSide].count() < kLocalStreamBytes
                                            : channel.datagrams[1 - kSide].count() < kLocalQueue;
+            if (channel.write_closed[1 - kSide]) {
+                answer |= events & 0x2000U;
+            }
             if (channel.closed[1 - kSide]) {
                 answer |= 0x10U;
             }
@@ -318,9 +350,17 @@ public:
             }
         } else if (type() == kSockDgram) {
             input = state_->messages.count() != 0;
+            if (state_->connected) {
+                const auto peer = LocalWorld::self().find(state_->peer);
+                if (peer.holds()) {
+                    output               = peer->messages.count() < kLocalQueue;
+                    notifications.output = peer->notifications.output;
+                }
+            }
         }
-        return static_cast<unsigned short>(answer | (input ? events & 1U : 0U) |
-                                           (output ? events & 4U : 0U));
+        notifications.ready = static_cast<unsigned short>(answer | (input ? events & 1U : 0U) |
+                                                          (output ? events & 4U : 0U));
+        return notifications;
     }
 
     base::Result<void> begin_listen(unsigned long backlog) override {
@@ -350,7 +390,11 @@ public:
         if (!state_->channel.holds()) {
             return base::KernelError::kNotConnected;
         }
-        state_->channel->write_closed[state_->side] = true;
+        if (!state_->channel->write_closed[state_->side]) {
+            state_->channel->write_closed[state_->side] = true;
+            ++state_->channel->notifications[1 - state_->side].input;
+            ++state_->channel->notifications[1 - state_->side].closure;
+        }
         return {};
     }
 

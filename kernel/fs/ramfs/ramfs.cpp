@@ -34,7 +34,9 @@
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/ramfs/ramfs_config.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/sync.hpp"
+#include "kernel/syscall/sys_clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::fs {
@@ -51,6 +53,10 @@ struct RamNode : DirNode<RamNode> {
     unsigned long                    size     = 0;
     base::RefCount<>                 references;
     bool                             linked = true;
+    std::uint32_t                    mode = kFsFileMode, uid = 0, gid = 0;
+    unsigned long long               atime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    unsigned long long               mtime = atime;
+    unsigned long long               ctime = atime;
 
     void release_ref() {
         if (references.release()) {
@@ -61,12 +67,53 @@ struct RamNode : DirNode<RamNode> {
 
 namespace {
 
+void changed(RamNode& node) {
+    node.mtime = node.ctime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+}
+
 bool name_is_new(std::string_view name) {
     return !name.empty() && name.size() + 1 <= kFsNameMax && !name.contains('/');
 }
 
+base::Result<RamNode*> walk_checked(RamNode& root, std::string_view path,
+                                    const Credentials* subject = nullptr) {
+    const auto       credentials = subject != nullptr ? *subject : proc::CurrentCredentials();
+    RamNode*         current     = &root;
+    base::PathCursor walk{path};
+    std::string_view part;
+    while (base::NextComponent(walk, part)) {
+        if (current->type != InodeType::kDirectory) {
+            return base::KernelError::kNotADirectory;
+        }
+        if (!Allows(current->mode, current->uid, current->gid, credentials, 1)) {
+            return base::KernelError::kPermissionDenied;
+        }
+        if (part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            return base::KernelError::kNotSupported;
+        }
+        current = current->find(part);
+        if (current == nullptr) {
+            return base::KernelError::kNotFound;
+        }
+    }
+    return current;
+}
+
+void initialize_owner(RamNode& node, const RamNode& parent, unsigned mode, InodeType type) {
+    const auto credentials = proc::CurrentCredentials();
+    node.mode = (type == InodeType::kDirectory ? 0040000U : 0100000U) | (mode & 07777U);
+    node.uid  = credentials.uid;
+    node.gid  = (parent.mode & 02000U) != 0 ? parent.gid : credentials.gid;
+    if (type == InodeType::kDirectory) {
+        node.mode |= parent.mode & 02000U;
+    }
+}
+
 base::Result<RamNode*> open_dir(RamNode& root, std::string_view dir_path) {
-    const base::Result<RamNode*> kFound = WalkPath(root, dir_path);
+    const base::Result<RamNode*> kFound = walk_checked(root, dir_path);
     if (!kFound.ok()) {
         return kFound.error();
     }
@@ -78,7 +125,7 @@ base::Result<RamNode*> open_dir(RamNode& root, std::string_view dir_path) {
 }
 
 base::Result<RamNode*> make_node(RamNode& root, unsigned long& next_ino, std::string_view path,
-                                 InodeType type) {
+                                 InodeType type, unsigned mode) {
     std::string_view            parent_path;
     std::string_view            leaf;
     [[maybe_unused]] const bool kHadSlash = base::SplitLeaf(path, parent_path, leaf);
@@ -89,6 +136,10 @@ base::Result<RamNode*> make_node(RamNode& root, unsigned long& next_ino, std::st
     if (!kDir.ok()) {
         return kDir.error();
     }
+    const auto credentials = proc::CurrentCredentials();
+    if (!Allows(kDir.value()->mode, kDir.value()->uid, kDir.value()->gid, credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
     if (kDir.value()->find(leaf) != nullptr) {
         return base::KernelError::kAlreadyExists;
     }
@@ -97,7 +148,9 @@ base::Result<RamNode*> make_node(RamNode& root, unsigned long& next_ino, std::st
     base::CopyBytes(kNode->name, leaf.data(), leaf.size());
     kNode->type = type;
     kNode->ino  = next_ino++;
+    initialize_owner(*kNode, *kDir.value(), mode, type);
     kDir.value()->adopt(*kNode);
+    changed(*kDir.value());
     return kNode;
 }
 
@@ -120,6 +173,7 @@ RamFs::RamFs() : root_(new RamNode{}) {
     lock_.set_name("ramfs volume");
     root_->type = InodeType::kDirectory;
     root_->ino  = 1;
+    root_->mode = kFsDirMode;
 }
 
 RamFs::~RamFs() {
@@ -129,25 +183,75 @@ RamFs::~RamFs() {
 
 base::Result<FsNode> RamFs::lookup(std::string_view path) {
     const proc::SpinGuard        kGuard(lock_);
-    const base::Result<RamNode*> kFound = WalkPath(*root_, path);
+    const base::Result<RamNode*> kFound = walk_checked(*root_, path);
     if (!kFound.ok()) {
         return kFound.error();
     }
     return node_handle(*kFound.value());
 }
 
+base::Result<FsNode> RamFs::lookup_access_at(FsNode base, std::string_view path,
+                                             const Credentials& credentials, unsigned mask,
+                                             bool /*follow*/) {
+    const proc::SpinGuard guard(lock_);
+    auto*                 anchor = static_cast<RamNode*>(base.opaque);
+    if (anchor == nullptr || anchor->type != InodeType::kDirectory) {
+        return base::KernelError::kNotADirectory;
+    }
+    if (path.empty() || path.front() == '/') {
+        return base::KernelError::kInvalidArgument;
+    }
+    const auto found = walk_checked(*anchor, path, &credentials);
+    if (!found.ok()) {
+        return found.error();
+    }
+    auto* node = found.value();
+    if (!Allows(node->mode, node->uid, node->gid, credentials, mask)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    node->references.retain();
+    return node_handle(*node);
+}
+base::Result<FsNode> RamFs::lookup_access(std::string_view path, const Credentials& credentials,
+                                          unsigned mask, bool /*follow*/) {
+    const proc::SpinGuard guard(lock_);
+    const auto            found = walk_checked(*root_, path, &credentials);
+    if (!found.ok()) {
+        return found.error();
+    }
+    auto* node = found.value();
+    if (!Allows(node->mode, node->uid, node->gid, credentials, mask)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    node->references.retain();
+    return node_handle(*node);
+}
+base::Result<void> RamFs::chmod(FsNode handle, unsigned mode) {
+    const proc::SpinGuard guard(lock_);
+    auto*                 node        = static_cast<RamNode*>(handle.opaque);
+    const auto            credentials = proc::CurrentCredentials();
+    if (credentials.uid != 0 && credentials.uid != node->uid) {
+        return base::KernelError::kOperationNotPermitted;
+    }
+    if (credentials.uid != 0 && !credentials.in_group(node->gid)) {
+        mode &= ~02000U;
+    }
+    node->mode  = (node->mode & 0170000U) | (mode & 07777U);
+    node->ctime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    return {};
+}
 base::Result<FsNode> RamFs::lookup_held(std::string_view path) {
     const proc::SpinGuard kGuard(lock_);
-    const auto            kFound = WalkPath(*root_, path);
+    const auto            kFound = walk_checked(*root_, path);
     if (!kFound.ok()) {
         return kFound.error();
     }
     kFound.value()->references.retain();
     return node_handle(*kFound.value());
 }
-base::Result<FsNode> RamFs::make_file_held(std::string_view path) {
+base::Result<FsNode> RamFs::make_file_held(std::string_view path, unsigned mode) {
     const proc::SpinGuard kGuard(lock_);
-    const auto            kMade = make_node(*root_, next_ino_, path, InodeType::kFile);
+    const auto            kMade = make_node(*root_, next_ino_, path, InodeType::kFile, mode);
     if (!kMade.ok()) {
         return kMade.error();
     }
@@ -161,7 +265,7 @@ base::Result<FsNode> RamFs::lookup_at(FsNode base, std::string_view rest) {
         (!rest.empty() && rest.front() == '/')) {
         return base::KernelError::kInvalidArgument;
     }
-    const base::Result<RamNode*> kFound = WalkPath(*kAnchor, rest);
+    const base::Result<RamNode*> kFound = walk_checked(*kAnchor, rest);
     if (!kFound.ok()) {
         return kFound.error();
     }
@@ -169,7 +273,7 @@ base::Result<FsNode> RamFs::lookup_at(FsNode base, std::string_view rest) {
     return node_handle(*kFound.value());
 }
 
-base::Result<FsNode> RamFs::make_file_at(FsNode base, std::string_view name) {
+base::Result<FsNode> RamFs::make_file_at(FsNode base, std::string_view name, unsigned mode) {
     const proc::SpinGuard kGuard(lock_);
     auto* const           kAnchor = static_cast<RamNode*>(base.opaque);
     if (kAnchor == nullptr || kAnchor->type != InodeType::kDirectory) {
@@ -181,6 +285,10 @@ base::Result<FsNode> RamFs::make_file_at(FsNode base, std::string_view name) {
     if (!name_is_new(name)) {
         return base::KernelError::kInvalidArgument;
     }
+    const auto credentials = proc::CurrentCredentials();
+    if (!Allows(kAnchor->mode, kAnchor->uid, kAnchor->gid, credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
     if (kAnchor->find(name) != nullptr) {
         return base::KernelError::kAlreadyExists;
     }
@@ -188,23 +296,26 @@ base::Result<FsNode> RamFs::make_file_at(FsNode base, std::string_view name) {
     base::CopyBytes(kNode->name, name.data(), name.size());
     kNode->type = InodeType::kFile;
     kNode->ino  = next_ino_++;
+    initialize_owner(*kNode, *kAnchor, mode, InodeType::kFile);
     kAnchor->adopt(*kNode);
+    changed(*kAnchor);
     kNode->references.retain();
     return node_handle(*kNode);
 }
 
-base::Result<FsNode> RamFs::make_file(std::string_view path) {
+base::Result<FsNode> RamFs::make_file(std::string_view path, unsigned mode) {
     const proc::SpinGuard        kGuard(lock_);
-    const base::Result<RamNode*> kMade = make_node(*root_, next_ino_, path, InodeType::kFile);
+    const base::Result<RamNode*> kMade = make_node(*root_, next_ino_, path, InodeType::kFile, mode);
     if (!kMade.ok()) {
         return kMade.error();
     }
     return node_handle(*kMade.value());
 }
 
-base::Result<FsNode> RamFs::make_dir(std::string_view path) {
+base::Result<FsNode> RamFs::make_dir(std::string_view path, unsigned mode) {
     const proc::SpinGuard        kGuard(lock_);
-    const base::Result<RamNode*> kMade = make_node(*root_, next_ino_, path, InodeType::kDirectory);
+    const base::Result<RamNode*> kMade =
+        make_node(*root_, next_ino_, path, InodeType::kDirectory, mode);
     if (!kMade.ok()) {
         return kMade.error();
     }
@@ -221,7 +332,7 @@ base::Result<void> RamFs::unlink(std::string_view path) {
         return base::KernelError::kInvalidArgument;
     }
 
-    const base::Result<RamNode*> kDirResult = WalkPath(*root_, parent_path);
+    const base::Result<RamNode*> kDirResult = walk_checked(*root_, parent_path);
     if (!kDirResult.ok()) {
         return kDirResult.error();
     }
@@ -230,6 +341,14 @@ base::Result<void> RamFs::unlink(std::string_view path) {
         return base::KernelError::kNotADirectory;
     }
 
+    const auto credentials = proc::CurrentCredentials();
+    if (!Allows(kDir->mode, kDir->uid, kDir->gid, credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    const auto* candidate = kDir->find(leaf);
+    if (candidate != nullptr && !MayRemove(kDir->mode, kDir->uid, candidate->uid, credentials)) {
+        return base::KernelError::kOperationNotPermitted;
+    }
     RamNode* const kVictim = kDir->disown(leaf);
     if (kVictim == nullptr) {
         return base::KernelError::kNotFound;
@@ -238,6 +357,8 @@ base::Result<void> RamFs::unlink(std::string_view path) {
         kDir->adopt(*kVictim);
         return base::KernelError::kDirectoryNotEmpty;
     }
+    changed(*kDir);
+    kVictim->ctime  = syscall::RealtimeNanoseconds() / 1000000000ULL;
     kVictim->linked = false;
     kVictim->release_ref();
     return {};
@@ -273,17 +394,29 @@ base::Result<void> RamFs::stat(FsNode node, FsStat& probed) {
     const proc::SpinGuard kGuard(lock_);
     const auto* const     kNode = static_cast<const RamNode*>(node.opaque);
     probed.ino                  = kNode->ino;
-    probed.mode                 = kNode->type == InodeType::kDirectory ? kFsDirMode : kFsFileMode;
-    probed.links                = kNode->type == InodeType::kDirectory ? 2UL : 1UL;
+    probed.mode                 = kNode->mode;
+    probed.uid                  = kNode->uid;
+    probed.gid                  = kNode->gid;
+    probed.links                = kNode->linked ? 1UL : 0UL;
+    if (kNode->linked && kNode->type == InodeType::kDirectory) {
+        probed.links = 2;
+        for (auto* child = kNode->first_child; child != nullptr; child = child->next_sibling) {
+            if (child->type == InodeType::kDirectory) {
+                ++probed.links;
+            }
+        }
+    }
     probed.size                 = kNode->type == InodeType::kDirectory ? 0UL : kNode->size;
-    probed.mtime                = 0ULL;
+    probed.mtime                = kNode->mtime;
+    probed.atime                = kNode->atime;
+    probed.ctime                = kNode->ctime;
     return {};
 }
 
 base::Result<unsigned long> RamFs::read(FsNode node, unsigned long offset, void* sink,
                                         unsigned long count) {
     const proc::SpinGuard kGuard(lock_);
-    const auto* const     kFile = static_cast<const RamNode*>(node.opaque);
+    auto* const           kFile = static_cast<RamNode*>(node.opaque);
     if (kFile->type != InodeType::kFile) {
         return base::KernelError::kIsADirectory;
     }
@@ -292,6 +425,11 @@ base::Result<unsigned long> RamFs::read(FsNode node, unsigned long offset, void*
     }
     const unsigned long kBytes = base::math::Min(count, kFile->size - offset);
     base::CopyBytes(sink, kFile->data.get() + offset, kBytes);
+    const auto now = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    if (kBytes != 0 && (kFile->atime <= kFile->mtime || kFile->atime <= kFile->ctime ||
+                        (now >= kFile->atime && now - kFile->atime >= 86400))) {
+        kFile->atime = now;
+    }
     return kBytes;
 }
 
@@ -313,15 +451,25 @@ base::Result<unsigned long> RamFs::append(FsNode node, unsigned long& offset, co
     return kPut;
 }
 
-base::Result<void> RamFs::truncate(FsNode node) {
+base::Result<void> RamFs::truncate(FsNode node, unsigned long length) {
     const proc::SpinGuard kGuard(lock_);
     auto* const           kFile = static_cast<RamNode*>(node.opaque);
     if (kFile->type != InodeType::kFile) {
         return base::KernelError::kIsADirectory;
     }
-    kFile->size     = 0;
-    kFile->capacity = 0;
-    kFile->data.reset();
+    if (length > kFile->capacity) {
+        auto* grown = new unsigned char[length]{};
+        if (grown == nullptr) {
+            return base::KernelError::kOutOfMemory;
+        }
+        base::CopyBytes(grown, kFile->data.get(), kFile->size);
+        kFile->data.reset(grown);
+        kFile->capacity = length;
+    } else if (length > kFile->size) {
+        base::SetBytes(kFile->data.get() + kFile->size, 0, length - kFile->size);
+    }
+    kFile->size = length;
+    changed(*kFile);
     return {};
 }
 
@@ -351,6 +499,7 @@ base::Result<unsigned long> RamFs::write_locked(FsNode node, unsigned long offse
 
     base::CopyBytes(kFile->data.get() + offset, source, count);
     kFile->size = base::math::Max(kFile->size, kNeeded);
+    changed(*kFile);
     return count;
 }
 
@@ -367,6 +516,7 @@ base::Result<bool> RamFs::read_dir(FsNode node, unsigned long index, FsDirent& e
     }
     base::CopyBytes(entry.name, kChild->name, kFsNameMax);
     entry.type = kChild->type;
+    entry.ino  = kChild->ino;
     return true;
 }
 

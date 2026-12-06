@@ -409,3 +409,26 @@ TEST("procfs: stat answers the generated size for a pseudo file") {
 int main() {
     return cinux::test::RunAll();
 }
+
+TEST("procfs: mounts larger than the old scratch buffer report and read their full length") {
+    cinux::fs::ProcSource source{};
+    source.mounts = [](void*, char* out, unsigned long capacity) -> unsigned long {
+        const unsigned long bytes = capacity - 1 < 9000 ? capacity - 1 : 9000;
+        for (unsigned long n = 0; n < bytes; ++n) {
+            out[n] = 'a' + n % 26;
+        }
+        out[bytes] = 0;
+        return bytes;
+    };
+    cinux::fs::ProcFs proc;
+    proc.set_source(source);
+    const auto        node = proc.lookup("mounts").value();
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(proc.stat(node, stat).ok());
+    ASSERT_EQ(stat.size, 9000UL);
+    char tail[33]{};
+    ASSERT_EQ(proc.read(node, 8990, tail, sizeof(tail)).value(), 10UL);
+    for (unsigned n = 0; n < 10; ++n) {
+        ASSERT_EQ(tail[n], static_cast<char>('a' + (8990 + n) % 26));
+    }
+}

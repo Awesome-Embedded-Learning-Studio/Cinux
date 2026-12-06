@@ -97,6 +97,18 @@ bool ArmRecoverableFault(unsigned long long vector, unsigned long long skip_byte
 unsigned long long TakeRecoveredVector();
 
 /**
+ * @brief         Cancel an armed recovery that has not fired.
+ * @return        True when an arm was pending and is now gone.
+ * @note          An access that did not fault leaves its arm pending, and
+ *                that arm would swallow the next page fault anywhere in
+ *                the kernel. A probe that arms therefore withdraws what
+ *                it did not spend.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+bool DisarmRecoverableFault();
+
+/**
  * @brief         Seat the one resolver every page fault is offered to.
  * @param[in]     resolver   The callback, or nullptr to uninstall.
  * @note          The memory theme's copy-on-write answer installs here;

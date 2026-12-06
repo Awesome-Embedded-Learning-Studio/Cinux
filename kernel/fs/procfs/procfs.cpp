@@ -1,6 +1,7 @@
 #include "kernel/fs/procfs/procfs.hpp"
 
 #include <iterator>
+#include <memory>
 #include <span>
 #include <string_view>
 
@@ -451,17 +452,33 @@ base::Result<unsigned long> ProcFs::read(FsNode node, unsigned long offset, void
     if (node.ino == kCpuinfoIno) {
         return read_cpuinfo(source_, offset, std::span{static_cast<char*>(sink), count});
     }
-    char          scratch[512] = {};
-    unsigned long bytes        = 0;
-    if (!generate(source_, node.ino, scratch, sizeof(scratch), bytes)) {
-        return base::KernelError::kNotFound;
+    // The source may grow with devices and mounts. Retry a saturated
+    // record on the heap so kernel-stack size never bounds proc data.
+    unsigned long           capacity = 1024;
+    std::unique_ptr<char[]> scratch;
+    unsigned long           bytes = 0;
+    for (;;) {
+        scratch.reset(new char[capacity]{});
+        if (!scratch) {
+            return base::KernelError::kOutOfMemory;
+        }
+        if (!generate(source_, node.ino, scratch.get(), capacity, bytes)) {
+            return base::KernelError::kNotFound;
+        }
+        if (bytes < capacity - 1) {
+            break;
+        }
+        if (capacity >= 16 * 1024 * 1024) {
+            return base::KernelError::kOutOfMemory;
+        }
+        capacity *= 2;
     }
     if (offset >= bytes) {
         return 0;
     }
     const unsigned long kHave = bytes - offset;
     const unsigned long kGive = kHave < count ? kHave : count;
-    base::CopyBytes(sink, scratch + offset, kGive);
+    base::CopyBytes(sink, scratch.get() + offset, kGive);
     return kGive;
 }
 
@@ -534,11 +551,28 @@ base::Result<void> ProcFs::stat(FsNode node, FsStat& probed) {
         probed.size = source_.exe_size != nullptr ? source_.exe_size(source_.context) : 0;
         return {};
     }
-    char          scratch[512] = {};
-    unsigned long bytes        = 0;
-    if (generate(source_, node.ino, scratch, sizeof(scratch), bytes)) {
-        probed.size = bytes;
+    // The source may grow with devices and mounts. Retry a saturated
+    // record on the heap so kernel-stack size never bounds proc data.
+    unsigned long           capacity = 1024;
+    std::unique_ptr<char[]> scratch;
+    unsigned long           bytes = 0;
+    for (;;) {
+        scratch.reset(new char[capacity]{});
+        if (!scratch) {
+            return base::KernelError::kOutOfMemory;
+        }
+        if (!generate(source_, node.ino, scratch.get(), capacity, bytes)) {
+            return base::KernelError::kNotFound;
+        }
+        if (bytes < capacity - 1) {
+            break;
+        }
+        if (capacity >= 16 * 1024 * 1024) {
+            return base::KernelError::kOutOfMemory;
+        }
+        capacity *= 2;
     }
+    probed.size = bytes;
     return {};
 }
 

@@ -400,18 +400,22 @@ public:
      * @param[in]     start   First byte of the stretch.
      * @param[in]     end     One past the last byte.
      * @param[in]     terms   The new terms.
-     * @return        Ok, kInvalidArgument when a page of the stretch
-     *                belongs to no recorded span.
+     * @param[out]    protected_end  Optional end of the changed prefix.
+     * @return        Ok, kInvalidArgument for an empty/inverted range,
+     *                or kOutOfMemory at the first unmapped page.
      * @note          Partial coverage splits a region at both ends,
      *                preserving outside permissions and backing offsets.
      *                All replacement nodes are allocated before mutation.
+     *                At a hole the covered prefix remains changed; later
+     *                regions keep their previous terms.
      * @warning       None
      * @throws        None
      * @since         0.2.0
      * @ingroup       kernel_mm
      */
     [[nodiscard]] base::Result<void> protect(unsigned long start, unsigned long end,
-                                             VmaProtection terms);
+                                             VmaProtection  terms,
+                                             unsigned long* protected_end = nullptr);
 
     /**
      * @brief         One past the highest recorded byte.
@@ -447,11 +451,12 @@ private:
     [[nodiscard]] base::Result<void>          unregister_range_locked(unsigned long start,
                                                                       unsigned long end);
     [[nodiscard]] base::Result<void>          protect_locked(unsigned long start, unsigned long end,
-                                                             VmaProtection terms);
+                                                             VmaProtection  terms,
+                                                             unsigned long* protected_end);
     [[nodiscard]] base::Result<unsigned long> find_free_spot_locked(unsigned long ceiling,
                                                                     unsigned long bytes) const;
     [[nodiscard]] bool stack_contains_locked(unsigned long start, unsigned long bytes) const;
-    [[nodiscard]] bool span_known_locked(unsigned long start, unsigned long end) const;
+    [[nodiscard]] unsigned long covered_end_locked(unsigned long start, unsigned long end) const;
 
     /// Serializes every walk and rewrite of the chain; mutable because
     /// the read faces lock too.

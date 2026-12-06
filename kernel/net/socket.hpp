@@ -23,14 +23,15 @@
  */
 
 #pragma once
-
 #include <stddef.h>
 #include <stdint.h>
+
 #include <atomic>
 
 #include "cinux/container/ring_queue.hpp"
 #include "cinux/ref_count.hpp"
 #include "cinux/result.hpp"
+#include "kernel/fs/poll_state.hpp"
 #include "kernel/net/local_config.hpp"
 #include "kernel/net/net_config.hpp"
 #include "kernel/net/raw.hpp"
@@ -102,6 +103,8 @@ struct SocketAddress {
  * @ingroup kernel_net
  */
 class Socket : public base::RefCount<> {
+    std::atomic<unsigned long long> input_sequence_{0};
+
 public:
     std::atomic<bool> receive_ttl{false};
     std::atomic<bool> receive_timestamp{false};
@@ -187,6 +190,10 @@ public:
     /** @brief Reports poll readiness including closure. @param[in] events Requested poll bits.
      * @return Ready poll bits. */
     [[nodiscard]] virtual unsigned short poll_events(unsigned int events) const;
+    /// Capture durable input/output notifications and current readiness.
+    [[nodiscard]] virtual fs::PollState  poll_state(unsigned int events) const;
+    /// Publish arrival of data after the receive queue has been updated.
+    void notify_input() { input_sequence_.fetch_add(1, std::memory_order_release); }
 
     /** @brief The socket's address family. @return Linux address family number. */
     [[nodiscard]] int family() const { return family_; }
@@ -490,6 +497,8 @@ public:
     base::Result<void>                 report_local(SocketAddress& local) const override;
     base::Result<void>                 report_peer(SocketAddress& peer) const override;
     [[nodiscard]] bool                 holds_input() const override;
+    [[nodiscard]] unsigned short       poll_events(unsigned int events) const override;
+    [[nodiscard]] fs::PollState        poll_state(unsigned int events) const override;
     base::Result<void>                 begin_listen(unsigned long backlog) override;
     base::Result<base::Shared<Socket>> accept_one() override;
     base::Result<void>                 shutdown_write() override;

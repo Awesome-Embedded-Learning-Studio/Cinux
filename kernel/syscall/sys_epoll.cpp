@@ -43,7 +43,8 @@ struct Watch {
     unsigned long      descriptor = 0;
     EpollEvent         event{};
     unsigned long long version        = 0;
-    unsigned long long write_sequence = 0;
+    fs::PollState      last{};
+    bool               armed          = true;
     bool               edge_pending   = true;
 };
 struct Epoll : base::RefCount<> {
@@ -92,7 +93,7 @@ public:
         for (unsigned long step = 0; step < kWatchLimit; ++step) {
             const auto  kIndex = (instance.cursor + step) % kWatchLimit;
             const auto* watch  = instance.watches.get(kIndex);
-            if (watch != nullptr && watch->file->try_retain()) {
+            if (watch != nullptr && watch->armed && watch->file->try_retain()) {
                 out[count++] = {
                     .file    = base::Shared<fs::OpenFile>(watch->file),
                     .event   = watch->event,
@@ -107,18 +108,30 @@ public:
         const proc::SpinGuard kGuard(gate_);
         instance.cursor = (index + 1) % kWatchLimit;
     }
-    bool claim(Epoll& instance, const Snapshot& item, unsigned long long sequence) {
+    bool claim(Epoll& instance, const Snapshot& item, const fs::PollState& state) {
         const proc::SpinGuard kGuard(gate_);
         auto*                 watch = instance.watches.get(item.index);
-        if (watch == nullptr || watch->version != item.version) {
+        if (watch == nullptr || !watch->armed || watch->version != item.version) {
             return false;
         }
         if ((watch->event.events & kEdgeTriggered) != 0) {
-            if (!watch->edge_pending && watch->write_sequence == sequence) {
+            const bool changed =
+                watch->edge_pending || ((state.ready & ~watch->last.ready) != 0) ||
+                ((state.ready & kPollIn) != 0 && watch->last.input != state.input) ||
+                ((state.ready & kPollOut) != 0 && watch->last.output != state.output) ||
+                ((state.ready & (kPollErr | kPollHup | kPollRdhup)) != 0 &&
+                 watch->last.closure != state.closure);
+            watch->last.ready = state.ready;
+            if (state.ready == 0 || !changed) {
                 return false;
             }
-            watch->write_sequence = sequence;
-            watch->edge_pending   = false;
+            watch->last         = state;
+            watch->edge_pending = false;
+        } else if (state.ready == 0) {
+            return false;
+        }
+        if ((watch->event.events & kOneShot) != 0) {
+            watch->armed = false;
         }
         return true;
     }
@@ -127,6 +140,7 @@ public:
         auto*                 watch = instance.watches.get(item.index);
         if (watch != nullptr && watch->version == item.version) {
             watch->edge_pending = true;
+            watch->armed        = true;
         }
     }
     long long control_add(Epoll& instance, fs::OpenFile* file, unsigned long descriptor,
@@ -181,6 +195,7 @@ long long EpollRegistry::control_modify(Epoll& instance, fs::OpenFile* file,
         return -kEnoent;
     }
     auto* watch         = instance.watches.get(kIndex);
+    watch->armed        = true;
     watch->event        = event;
     watch->version      = ++instance.next_version;
     watch->edge_pending = true;
@@ -233,17 +248,16 @@ long long scan_events(Epoll& instance, Word address, unsigned long capacity) {
     unsigned long                     count = 0;
     for (unsigned long index = 0; index < kSize; ++index) {
         const auto&        item     = snapshot[index];
-        unsigned short     ready    = 0;
-        unsigned long long sequence = 0;
+        fs::PollState      state{};
         if ((item.event.events & kEdgeTriggered) != 0) {
-            PollEventCounter(item.file.get(), item.event.events, ready, &sequence);
+            PollOpenState(item.file.get(), item.event.events | kPollErr | kPollHup, state);
         } else {
-            ready = PollOpen(item.file.get(), item.event.events | kPollErr | kPollHup);
+            state.ready = PollOpen(item.file.get(), item.event.events | kPollErr | kPollHup);
         }
-        if (ready == 0 || !EpollRegistry::self().claim(instance, item, sequence)) {
+        if (!EpollRegistry::self().claim(instance, item, state)) {
             continue;
         }
-        const EpollEvent kEvent{.events = ready, .data = item.event.data};
+        const EpollEvent kEvent{.events = state.ready, .data = item.event.data};
         if (!uaccess::CopyToUser(address + (count * sizeof(EpollEvent)), &kEvent, sizeof(kEvent))) {
             EpollRegistry::self().retry(instance, item);
             return -kEfault;
@@ -289,15 +303,9 @@ long long HandleEpollCtl(const SyscallFrame& frame) {
     if (frame.rsi != kCtlDelete && !uaccess::CopyFromUser(&event, frame.r10, sizeof(event))) {
         return -kEfault;
     }
-    if ((event.events & kOneShot) != 0) {
-        return -kEopnotsupp;
-    }
     if ((event.events & kEdgeTriggered) != 0) {
-        // libuv uses edge-triggered EPOLLIN on eventfd without draining it.
-        // Other backends and writable edges need their own wakeup tracking.
-        unsigned short ready = 0;
-        if ((event.events & ~(kEdgeTriggered | kPollIn | kPollErr | kPollHup)) != 0 ||
-            !PollEventCounter(kFile.value().get(), event.events, ready)) {
+        fs::PollState state{};
+        if (!PollOpenState(kFile.value().get(), event.events, state)) {
             return -kEopnotsupp;
         }
     }

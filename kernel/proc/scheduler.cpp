@@ -20,6 +20,15 @@ namespace cinux::proc {
 
 namespace {
 
+/// Show the held lock names before the scheduling invariant stops the kernel.
+void check_may_park() {
+    auto& ledger = DefaultSpinLedger();
+    if (ledger.depth() != 0) {
+        ledger.dump_held();
+    }
+    base::safety::Check(ledger.depth() == 0, "task parked while holding a spinlock");
+}
+
 /// Whether the retired list already holds this image.
 /// @note  A zombie is retired once by its exit and again by the walk
 ///        that reparents a dying parent's children. A second push links
@@ -320,6 +329,9 @@ void Scheduler::expire_real_timers(unsigned long long now_ns) {
             }
             const auto kGate = scan->signals->gate.guard();
             if (scan->signals->actions[syscall::kSigAlrm - 1].handler != syscall::kSignalIgnore) {
+                if (!scan->signals->pending.has(syscall::SigSet{1ULL << (syscall::kSigAlrm - 1)})) {
+                    scan->signals->details[syscall::kSigAlrm - 1] = PendingSignal{.code = 128};
+                }
                 scan->signals->pending =
                     scan->signals->pending |
                     syscall::SigSet{1ULL << static_cast<unsigned>(syscall::kSigAlrm - 1)};
@@ -338,6 +350,9 @@ void Scheduler::on_timer_tick(unsigned long long now_ns) {
     }
     if (now_ns >= next_park_deadline_ns_.load(std::memory_order_acquire)) {
         expire_timed_parks(now_ns);
+    }
+    if (current() != nullptr) {
+        __atomic_fetch_add(&current()->cpu_ticks, 1ULL, __ATOMIC_RELAXED);
     }
     if (current() == nullptr || !preemption_.load(std::memory_order_acquire)) {
         return;
@@ -402,6 +417,7 @@ void Scheduler::exit_current(long long code) {
         kPrev->vfork_done = nullptr;
         kDone->finish(true);
     }
+    futex::ReleaseRobustList(*kPrev);
     futex::ClearTidWord(*kPrev);
     kPrev->files.reset();
     reap_pending();
@@ -413,7 +429,7 @@ void Scheduler::exit_current(long long code) {
         const bool kThreadMember = kPrev->pid != kPrev->tgid;
         if (kPrev->parent != nullptr && !kThreadMember) {
             kPrev->state = TaskState::kZombie;
-            SendSignal(*kPrev->parent, cinux::syscall::kSigChld);
+            SendChildSignal(*kPrev->parent, *kPrev);
             if (waiters_.remove(*kPrev->parent)) {
                 unblock(*kPrev->parent);
             }
@@ -472,8 +488,10 @@ void Scheduler::retire_claimed(Task& member, Task* self) {
     // only reap a zombie, so clearing the join word and dropping the
     // file table here keeps it out of the reap path's reach.
     if (self != nullptr && member.space.get() == self->space.get()) {
+        futex::ReleaseRobustList(member);
         futex::ClearTidWord(member);
     } else {
+        member.robust_list     = 0;
         member.clear_child_tid = 0;
     }
     member.files.reset();
@@ -484,7 +502,7 @@ void Scheduler::retire_claimed(Task& member, Task* self) {
         if (member.pid == member.tgid && kParent != nullptr) {
             member.state = TaskState::kZombie;
             zombie       = true;
-            SendSignal(*kParent, cinux::syscall::kSigChld);
+            SendChildSignal(*kParent, member);
             if (waiters_.remove(*kParent)) {
                 unblock(*kParent);
             }
@@ -585,7 +603,8 @@ void Scheduler::exit_if_group_pending() {
     exit_current(kGroupCode);
 }
 
-Task* Scheduler::take_zombie_child(Task& watcher, long long wanted, bool& has_eligible) {
+Task* Scheduler::take_zombie_child(Task& watcher, long long wanted, bool& has_eligible,
+                                   unsigned options, bool nowait, ChildReceipt& receipt) {
     has_eligible        = false;
     const bool kAny     = wanted == -1;
     const bool kGrouped = wanted <= 0 && !kAny;
@@ -598,12 +617,34 @@ Task* Scheduler::take_zombie_child(Task& watcher, long long wanted, bool& has_el
         const bool kEligible =
             kAny || (kGrouped ? scan->pgid == kGroup : std::cmp_equal(scan->pid, wanted));
         has_eligible = has_eligible || kEligible;
-        if (kEligible && scan->state == TaskState::kZombie) {
+        if (!kEligible) {
+            continue;
+        }
+        const bool exited    = scan->state == TaskState::kZombie && (options & 4) != 0;
+        const bool stopped   = scan->wait_stop_signal != 0 && (options & 2) != 0;
+        const bool continued = scan->wait_continued && (options & 8) != 0;
+        if (exited || stopped || continued) {
+            receipt.pid  = scan->pid;
+            receipt.code = exited    ? scan->exit_code
+                           : stopped ? (scan->wait_stop_signal << 8) | 0x7f
+                                     : 0xffff;
+            receipt.cpu_ticks =
+                __atomic_load_n(&scan->cpu_ticks, __ATOMIC_RELAXED) + scan->children_cpu_ticks;
+            receipt.reaped = exited && !nowait;
+            if (!nowait) {
+                if (exited) {
+                    watcher.children_cpu_ticks += receipt.cpu_ticks;
+                } else if (stopped) {
+                    scan->wait_stop_signal = 0;
+                } else {
+                    scan->wait_continued = false;
+                }
+            }
             match = scan;
             break;
         }
     }
-    if (match != nullptr) {
+    if (match != nullptr && receipt.reaped) {
         offspring_.remove(*match);
         tasks_.remove(*match);
     }
@@ -629,7 +670,7 @@ void Scheduler::detach_offspring(Task& dying) {
             if (kAdopter != nullptr) {
                 scan->parent = kAdopter;
                 if (scan->state == TaskState::kZombie) {
-                    SendSignal(*kAdopter, cinux::syscall::kSigChld);
+                    SendChildSignal(*kAdopter, *scan);
                     if (waiters_.remove(*kAdopter)) {
                         unblock(*kAdopter);
                     }
@@ -652,7 +693,8 @@ void Scheduler::detach_offspring(Task& dying) {
     }
 }
 
-bool Scheduler::wait_child(long long wanted, bool no_hang, ChildReceipt& receipt) {
+bool Scheduler::wait_child(long long wanted, bool no_hang, ChildReceipt& receipt, unsigned options,
+                           bool nowait) {
     for (;;) {
         const arch::IrqGuard kIrq;
         Task* const          kSelf = current();
@@ -661,7 +703,7 @@ bool Scheduler::wait_child(long long wanted, bool no_hang, ChildReceipt& receipt
         {
             const QueueGuard kQueue(*this);
             bool             has_child = false;
-            match                      = take_zombie_child(*kSelf, wanted, has_child);
+            match = take_zombie_child(*kSelf, wanted, has_child, options, nowait, receipt);
             if (match == nullptr) {
                 if (!has_child) {
                     return false;
@@ -670,16 +712,15 @@ bool Scheduler::wait_child(long long wanted, bool no_hang, ChildReceipt& receipt
                     receipt.pid = 0;
                     return true;
                 }
-                base::safety::Check(DefaultSpinLedger().depth() == 0,
-                                    "task parked while holding a spinlock");
+                check_may_park();
                 waiters_.push_back(*kSelf);
                 kSelf->state = TaskState::kBlocked;
             }
         }
         if (match != nullptr) {
-            receipt.pid  = match->pid;
-            receipt.code = match->exit_code;
-            reclaim_(sink_, *match);
+            if (receipt.reaped) {
+                reclaim_(sink_, *match);
+            }
             return true;
         }
         schedule_blocked();
@@ -694,7 +735,7 @@ void Scheduler::prepare_to_wait() {
 
 void Scheduler::block_current() {
     const arch::IrqGuard kGuard;
-    base::safety::Check(DefaultSpinLedger().depth() == 0, "task parked while holding a spinlock");
+    check_may_park();
     park_current();
 }
 
@@ -708,7 +749,7 @@ void Scheduler::schedule_blocked() {
     if (local().no_reschedule_depth != 0) {
         return;
     }
-    base::safety::Check(DefaultSpinLedger().depth() == 0, "task parked while holding a spinlock");
+    check_may_park();
     Task* const kPrev = current();
     Task*       next;
     {
@@ -826,18 +867,21 @@ void Scheduler::expire_timed_parks(unsigned long long now_ns) {
     next_park_deadline_ns_.store(earliest, std::memory_order_release);
 }
 
-void Scheduler::stop_current() {
+void Scheduler::stop_current(int signal) {
     const arch::IrqGuard kGuard;
     base::safety::Check(current() != nullptr, "stop called outside any task");
     base::safety::Check(DefaultSpinLedger().depth() == 0, "task stopped while holding a spinlock");
     {
         const QueueGuard kQueue(*this);
         current()->state = TaskState::kStopped;
+        current()->wait_stop_signal = signal;
+        current()->wait_continued   = false;
+        notify_child_state(*current());
     }
     schedule_blocked();
 }
 
-void Scheduler::resume(Task& task) {
+void Scheduler::resume(Task& task, bool continued) {
     const QueueGuard kGuard(*this);
     base::safety::Check(task.state == TaskState::kStopped, "resume of a task that is not stopped");
     if (!task.sched_class->enqueue(task)) {
@@ -847,10 +891,22 @@ void Scheduler::resume(Task& task) {
         return;
     }
     task.state             = TaskState::kReady;
+    task.wait_stop_signal  = 0;
+    task.wait_continued    = continued;
+    notify_child_state(task);
     local().notify_pending = true;
 }
 
-bool Scheduler::withdraw(Task& task) {
+void Scheduler::notify_child_state(Task& task) {
+    if (task.parent != nullptr && task.pid == task.tgid) {
+        SendChildSignal(*task.parent, task);
+        if (waiters_.remove(*task.parent)) {
+            unblock(*task.parent);
+        }
+    }
+}
+
+bool Scheduler::withdraw(Task& task, int signal) {
     const QueueGuard kGuard(*this);
     if (task.state != TaskState::kReady) {
         return false;
@@ -858,6 +914,9 @@ bool Scheduler::withdraw(Task& task) {
     base::safety::Check(task.sched_class->remove(task),
                         "ready queue lost a task the stop signal named");
     task.state = TaskState::kStopped;
+    task.wait_stop_signal = signal;
+    task.wait_continued   = false;
+    notify_child_state(task);
     return true;
 }
 

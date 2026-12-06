@@ -54,6 +54,10 @@ inline void InvalidatePage(unsigned long virtual_address) {
     asm volatile("isb" ::: "memory");
 }
 
+/// The cross-processor half of a translation change. This port runs one
+/// processor, so the local invalidations above are the whole story.
+inline void FlushRemote() {}
+
 /// Reads the faulting address the last data abort named.
 inline unsigned long FaultAddress() {
     unsigned long address = 0;

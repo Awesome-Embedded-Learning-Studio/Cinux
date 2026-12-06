@@ -18,8 +18,10 @@ long long HandleMkdir(const SyscallFrame& frame) {
     if (!kView.ok()) {
         return -ErrnoFrom(kView.error());
     }
-    const base::Result<fs::FsNode> kMade =
-        kView.value().ops->make_dir(kView.value().self, kView.value().rest);
+    const base::Result<fs::FsNode> kMade = kView.value().ops->create_directory(
+        kView.value().self, kView.value().rest,
+        static_cast<unsigned>(frame.rsi) & 07777U &
+            ~__atomic_load_n(&CurrentTask()->fs_ctx->umask, __ATOMIC_RELAXED));
     return kMade.ok() ? 0 : -ErrnoFrom(kMade.error());
 }
 

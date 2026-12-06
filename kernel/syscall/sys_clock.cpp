@@ -38,7 +38,7 @@ unsigned long long MonotonicNanoseconds() {
         return kFine;
     }
     const unsigned long long kTicks = time::Tick::self().since_boot();
-    return kTicks * 10'000'000ULL;
+    return kTicks * time::kTickNanoseconds;
 }
 
 unsigned long long RealtimeNanoseconds() {
@@ -86,13 +86,13 @@ long long HandleClockGettime(const SyscallFrame& frame) {
         return -kEfault;
     }
     constexpr unsigned long long kClockRealtime  = 0;
-    constexpr unsigned long long kClockMonotonic = 1;
+    if (const int error = ClockIdError(frame.rdi); error != 0) {
+        return error;
+    }
     const ClockSplit             kSince          = split_ns(MonotonicNanoseconds());
     unsigned long long           seconds         = kSince.seconds;
-    if (frame.rdi == kClockRealtime) {
+    if (frame.rdi == kClockRealtime || frame.rdi == 5) {
         seconds += boot_wall();
-    } else if (frame.rdi != kClockMonotonic) {
-        return -kEinval;
     }
     return write_time_pair(frame.rsi, seconds, kSince.nanoseconds_past_second,
                            arch::abi::kTimespecLayout);
@@ -103,13 +103,13 @@ long long HandleClockGettime64(const SyscallFrame& frame) {
         return -kEfault;
     }
     constexpr unsigned long long kClockRealtime  = 0;
-    constexpr unsigned long long kClockMonotonic = 1;
+    if (const int error = ClockIdError(frame.rdi); error != 0) {
+        return error;
+    }
     const ClockSplit             kSince          = split_ns(MonotonicNanoseconds());
     unsigned long long           seconds         = kSince.seconds;
-    if (frame.rdi == kClockRealtime) {
+    if (frame.rdi == kClockRealtime || frame.rdi == 5) {
         seconds += boot_wall();
-    } else if (frame.rdi != kClockMonotonic) {
-        return -kEinval;
     }
     // The time64 spelling is the 64-bit pair on every port.
     constexpr arch::abi::TimePairLayout kWide = {
