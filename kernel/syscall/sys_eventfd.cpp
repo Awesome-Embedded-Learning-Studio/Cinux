@@ -10,6 +10,7 @@
 #include "kernel/fs/file_table.hpp"
 #include "kernel/fs/open_file.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/sync.hpp"
 #include "kernel/syscall/sys_ppoll.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
@@ -19,8 +20,11 @@ namespace {
 constexpr unsigned long long kEventfdSemaphore = 1;
 constexpr uint64_t           kCounterMax       = ~uint64_t{0} - 1;
 struct Counter : base::RefCount<> {
+    mutable proc::Spinlock gate;
+    ~Counter() { gate.retire(); }
     std::atomic<uint64_t> value{0};
     std::atomic<unsigned long long> write_sequence{0};
+    std::atomic<unsigned long long> read_sequence{0};
     bool                  semaphore = false;
 };
 // NOLINTNEXTLINE(readability-function-size) FsOps callback signature.
@@ -31,6 +35,7 @@ base::Result<unsigned long> read_counter(void* context, [[maybe_unused]] fs::FsN
         return base::KernelError::kInvalidArgument;
     }
     auto* counter = static_cast<Counter*>(context);
+    const auto guard   = counter->gate.guard();
     auto  value   = counter->value.load();
     for (;;) {
         if (value == 0) {
@@ -38,6 +43,7 @@ base::Result<unsigned long> read_counter(void* context, [[maybe_unused]] fs::FsN
         }
         const auto kTaken = counter->semaphore ? uint64_t{1} : value;
         if (counter->value.compare_exchange_weak(value, value - kTaken)) {
+            counter->read_sequence.fetch_add(1);
             base::CopyBytes(sink, &kTaken, sizeof(kTaken));
             return sizeof(kTaken);
         }
@@ -56,6 +62,7 @@ base::Result<unsigned long> write_counter(void* context, [[maybe_unused]] fs::Fs
         return base::KernelError::kInvalidArgument;
     }
     auto* counter = static_cast<Counter*>(context);
+    const auto guard   = counter->gate.guard();
     auto  value   = counter->value.load();
     for (;;) {
         if (added > kCounterMax - value) {
@@ -104,15 +111,19 @@ long long HandleEventfd2(const SyscallFrame& frame) {
     return kDescriptor.ok() ? static_cast<long long>(kDescriptor.value()) : -kEmfile;
 }
 bool PollEventCounter(const fs::OpenFile* file, unsigned int events, unsigned short& ready,
-                       unsigned long long* write_sequence) {
+                      unsigned long long* write_sequence, unsigned long long* read_sequence) {
     if (file->ops != &kCounterOps) {
         return false;
     }
     const auto* counter = static_cast<Counter*>(file->backend);
-    // Read the notification sequence before readiness, so a racing writer
-    // remains observable on the next scan even if this scan sees its value.
+    // One locked snapshot prevents readiness from being paired with the
+    // preceding generation when a writer publishes between the reads.
+    const auto  guard   = counter->gate.guard();
     if (write_sequence != nullptr) {
         *write_sequence = counter->write_sequence.load();
+    }
+    if (read_sequence != nullptr) {
+        *read_sequence = counter->read_sequence.load();
     }
     const auto kValue = counter->value.load();
     ready = static_cast<unsigned short>((kValue != 0 ? events & kPollIn : 0U) |

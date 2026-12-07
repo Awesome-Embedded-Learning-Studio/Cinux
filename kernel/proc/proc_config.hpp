@@ -45,7 +45,7 @@ inline constexpr unsigned long long kStackMagic = 0xDEADC0DEULL;
 inline constexpr unsigned int kReadyQueueCapacity = 64;
 
 /// Timer ticks one task may run before the scheduler asks for a
-/// rotation; two at 100 Hz is 20 ms per slice.
+/// rotation; two at the default 1000 Hz is 2 ms per slice.
 inline constexpr unsigned int kTimeSliceTicks = 2;
 
 /// Scheduling classes the scheduler accepts registrations from.

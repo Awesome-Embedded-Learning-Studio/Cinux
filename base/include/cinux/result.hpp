@@ -51,7 +51,10 @@ enum class KernelError : std::uint8_t {
     kConnectionReset,    ///< The peer reset the connection.
     kTimedOut,           ///< The deadline passed before the wait ended.
     kNotExecutable,      ///< A program image whose shape cannot be seated.
+    kSymlinkLoop,        ///< Path resolution exceeded its symbolic-link budget.
 
+    kPermissionDenied,       ///< DAC or directory search permission denied.
+    kOperationNotPermitted,  ///< Caller does not own the metadata being changed.
     kCount,  ///< Sentinel: number of real entries. Never returned.
 };
 
@@ -90,6 +93,9 @@ constexpr const char* ErrorString(KernelError error) {
         "ConnectionReset",
         "TimedOut",
         "NotExecutable",
+        "SymlinkLoop",
+        "PermissionDenied",
+        "OperationNotPermitted",
     };
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == std::to_underlying(KernelError::kCount));
 

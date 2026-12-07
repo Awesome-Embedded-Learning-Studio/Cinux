@@ -66,6 +66,30 @@ struct CpuMechanisms {
 void NotifyRunnable();
 
 /**
+ * @brief         Makes every other online processor drop its stale translations.
+ * @note          Call it after this processor rewrote or removed page
+ *                table entries another processor may still have cached,
+ *                and before giving any removed frame back. The call
+ *                waits for the other processors to acknowledge, so it
+ *                must run outside every spin lock those processors wait
+ *                on: they acknowledge from an interrupt handler, which
+ *                never runs while they spin with interrupts masked.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+void FlushRemoteTlbs();
+
+/**
+ * @brief         The receiving half of a translation flush.
+ * @note          Runs from the interrupt gate: it reloads the root, which
+ *                drops every non-global translation this processor held,
+ *                and then publishes the generation it acted on.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+void HandleTlbFlushInterrupt();
+
+/**
  * @brief Publish the initialized scheduler to secondary idle loops.
  * @since 0.3.0
  * @ingroup kernel_arch

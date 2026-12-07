@@ -2,11 +2,12 @@
 
 #include <cinux/result.hpp>
 
-#include "kernel/syscall/sys_clock.hpp"
 #include "kernel/proc/futex.hpp"
-#include "kernel/syscall/wait_time.hpp"
+#include "kernel/proc/task.hpp"
+#include "kernel/syscall/sys_clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
+#include "kernel/syscall/wait_time.hpp"
 
 namespace cinux::syscall {
 
@@ -23,6 +24,15 @@ inline constexpr Word kFutexWaitBitset = 9;
 inline constexpr Word kFutexWakeBitset = 10;
 
 }  // namespace
+
+long long HandleSetRobustList(const SyscallFrame& frame) {
+    if (frame.rsi != 3 * sizeof(unsigned long)) {
+        return -kEinval;
+    }
+    // Registration stores a pointer only; exit walks it through fault-contained accessors.
+    CurrentTask()->robust_list = frame.rdi;
+    return 0;
+}
 
 long long HandleFutex(const SyscallFrame& frame) {
     const Word     kUaddr   = frame.rdi;

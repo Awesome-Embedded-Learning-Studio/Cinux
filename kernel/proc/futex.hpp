@@ -138,5 +138,7 @@ long long WakeUserWord(unsigned long long uaddr, unsigned long long count,
  * @ingroup       kernel_proc
  */
 void ClearTidWord(Task& dying);
+/// Mark owned non-PI robust futexes OWNER_DIED and wake waiters before clearing join TID.
+void ReleaseRobustList(Task& dying);
 
 }  // namespace cinux::proc::futex

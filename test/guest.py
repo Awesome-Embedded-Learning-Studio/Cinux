@@ -3,7 +3,9 @@
 # image, streams the serial log, and offers typed input and QMP control.
 # The self-host kernel-build test used to own this class; the native
 # and persistence tests share it now.
+import os
 import pathlib
+import re
 import select
 import subprocess
 import sys

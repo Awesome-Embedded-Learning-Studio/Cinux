@@ -27,5 +27,6 @@ namespace cinux::syscall {
  * @ingroup       kernel_syscall
  */
 long long HandleFutex(const SyscallFrame& frame);
+long long HandleSetRobustList(const SyscallFrame& frame);
 
 }  // namespace cinux::syscall

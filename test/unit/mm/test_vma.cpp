@@ -283,7 +283,7 @@ TEST("vma: relro protects only its middle pages and preserves file offsets") {
     ASSERT_EQ(store.find(0x2800)->file_offset, 0x9000UL);
     ASSERT_EQ(store.find(0x4800)->file_offset, 0xB000UL);
     ASSERT_TRUE(!store.protect(0x3000, 0x7000, {}).ok());
-    check_writable(store, 0x4800, true);
+    check_writable(store, 0x4800, false);
 }
 
 TEST("vma: max_end reports the highest recorded end") {
@@ -380,4 +380,24 @@ TEST("vma: reserve picks a gap and records it under one hold") {
 
 int main() {
     return cinux::test::RunAll();
+}
+
+TEST("vma abilities: protect across a hole changes only the preceding mapped prefix") {
+    cinux::mm::VmaStore store;
+    ASSERT_TRUE(store.register_range(range_at(0x1000, 0x3000)).ok());
+    ASSERT_TRUE(store.register_range(range_at(0x4000, 0x6000)).ok());
+    unsigned long changed_end = 0;
+    const auto    kResult     = store.protect(0x2000, 0x5000, {.readable = true}, &changed_end);
+    ASSERT_FALSE(kResult.ok());
+    ASSERT_EQ(kResult.error(), cinux::base::KernelError::kOutOfMemory);
+    ASSERT_EQ(changed_end, 0x3000UL);
+    check_writable(store, 0x1800, true);
+    check_writable(store, 0x2800, false);
+    check_writable(store, 0x4800, true);
+    changed_end         = 0;
+    const auto kMissing = store.protect(0x3000, 0x6000, {}, &changed_end);
+    ASSERT_FALSE(kMissing.ok());
+    ASSERT_EQ(kMissing.error(), cinux::base::KernelError::kOutOfMemory);
+    ASSERT_EQ(changed_end, 0x3000UL);
+    check_writable(store, 0x4800, true);
 }

@@ -274,3 +274,24 @@ TEST("devfs: the mount root resolves with empty rest") {
 int main() {
     return cinux::test::RunAll();
 }
+
+TEST("devfs: pts enumerates live dynamic slaves with matching inode numbers") {
+    cinux::fs::DevFs dev;
+    dev.set_dynamic_lookup([](std::string_view path) -> cinux::base::Result<cinux::fs::FsNode> {
+        if (path == "pts/1" || path == "pts/3") {
+            return cinux::fs::FsNode{.opaque = nullptr,
+                                     .type   = cinux::fs::InodeType::kCharDevice,
+                                     .ino    = static_cast<unsigned long>(100 + path.back() - '0'),
+                                     .size   = 0};
+        }
+        return cinux::base::KernelError::kNotFound;
+    });
+    const auto          pts = dev.lookup("pts").value();
+    cinux::fs::FsDirent entry{};
+    ASSERT_TRUE(dev.read_dir(pts, 2, entry).value());
+    ASSERT_EQ(std::string_view(entry.name), std::string_view("1"));
+    ASSERT_EQ(entry.ino, dev.lookup("pts/1").value().ino);
+    ASSERT_TRUE(dev.read_dir(pts, 3, entry).value());
+    ASSERT_EQ(std::string_view(entry.name), std::string_view("3"));
+    ASSERT_FALSE(dev.read_dir(pts, 4, entry).value());
+}

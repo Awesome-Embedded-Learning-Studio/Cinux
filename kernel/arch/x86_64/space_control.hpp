@@ -64,6 +64,42 @@ inline void InvalidatePage(unsigned long virtual_address) {
     cinux::arch::InvalidatePage(virtual_address);
 }
 
+/// The cross-processor half of a translation change. The SMP bring-up
+/// seats the real implementation; a single processor or a hosted world
+/// leaves it empty.
+using RemoteFlush = void (*)();
+
+/// The seated cross-processor flush, or null before one is seated.
+inline RemoteFlush g_remote_flush = nullptr;
+
+/**
+ * @brief         Seats the cross-processor half of a translation change.
+ * @param[in]     flush   The implementation; null withdraws it.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+inline void InstallRemoteFlush(RemoteFlush flush) {
+    g_remote_flush = flush;
+}
+
+/**
+ * @brief         Makes every other processor drop its stale translations.
+ * @note          InvalidatePage only reaches this processor. After a
+ *                leaf lost a mapping or a permission, or changed its
+ *                frame, and before a removed frame is given back, call
+ *                this. It waits for the other processors to acknowledge
+ *                from an interrupt handler, so it must run with no spin
+ *                lock held that they wait on, and it lets interrupts in
+ *                for the wait.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+inline void FlushRemote() {
+    if (g_remote_flush != nullptr) {
+        g_remote_flush();
+    }
+}
+
 /**
  * @brief         Reads the faulting address the last page fault named.
  * @return        CR2 as the CPU left it.

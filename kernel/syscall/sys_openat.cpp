@@ -67,12 +67,12 @@ long long HandleNewfstatat(const SyscallFrame& frame) {
         if (kDir.value()->ops->lookup_at == nullptr) {
             return -kEopnotsupp;
         }
-        return StatPathAt(frame.rdi, raw, frame.rdx);
+        return StatPathAt(frame.rdi, raw, frame.rdx, (frame.r10 & 0x100) == 0);
     }
     char path[fs::kFsPathMax]{};
     if (const auto kBad = FoldUserPathAt(frame.rdi, frame.rsi, path); kBad < 0) {
         return kBad;
     }
-    return StatPath(path, frame.rdx);
+    return (frame.r10 & 0x100) != 0 ? StatPathNoFollow(path, frame.rdx) : StatPath(path, frame.rdx);
 }
 }

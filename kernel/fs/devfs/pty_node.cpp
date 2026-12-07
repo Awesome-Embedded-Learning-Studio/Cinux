@@ -125,6 +125,7 @@ void slave_release(void* context) {
 }
 
 long long master_answer_number(const Seat& seat, unsigned long long argument);
+long long slave_answer_window(const Seat& seat, unsigned long long argument);
 
 long long master_answer_lock(const Seat& seat, unsigned long long argument);
 long long master_answer_window_set(const Seat& seat, unsigned long long argument);
@@ -137,6 +138,7 @@ struct MasterAnswer {
 
 constexpr MasterAnswer kMasterAnswers[] = {
     {.word = driver::kTtyTiocgptn, .answer = master_answer_number},
+    {.word = driver::kTtyTiocgwinsz, .answer = slave_answer_window},
     {.word = driver::kTtyTiocswinsz, .answer = master_answer_window_set},
     {.word = driver::kTtyTiocsptlck, .answer = master_answer_lock},
 };

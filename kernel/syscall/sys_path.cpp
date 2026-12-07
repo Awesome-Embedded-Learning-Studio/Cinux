@@ -5,8 +5,10 @@
 #include "cinux/path.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/open_file.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
@@ -47,6 +49,43 @@ long long FoldUserPath(unsigned long long source, char* out, unsigned long cap) 
         return kRaw;
     }
     const char* const  kBase = kRawPath[0] == '/' ? "/" : CurrentTask()->fs_ctx->cwd;
+    // Lexical folding must not erase a directory whose search permission
+    // was required to reach a dot or parent component.
+    const auto         credentials = proc::CurrentCredentials();
+    if (credentials.uid != 0) {
+        char       prefix[fs::kFsPathMax]{};
+        char       next[fs::kFsPathMax]{};
+        const auto initial = base::FoldOntoPath("/", kBase, prefix, sizeof(prefix));
+        if (!initial.ok) {
+            return -kEnametoolong;
+        }
+        base::PathCursor walk{kRawPath.get()};
+        std::string_view component;
+        while (base::NextComponent(walk, component)) {
+            if (component == "." || component == "..") {
+                const auto view = fs::kernel_vfs().resolve_as(prefix, credentials);
+                if (!view.ok()) {
+                    return -ErrnoFrom(view.error());
+                }
+                const auto& flat = view.value();
+                const auto  node =
+                    flat.ops->lookup_access(flat.self, flat.rest, credentials, 1, true);
+                if (!node.ok()) {
+                    return -ErrnoFrom(node.error());
+                }
+                const bool directory = node.value().type == fs::InodeType::kDirectory;
+                flat.ops->release(flat.self, node.value());
+                if (!directory) {
+                    return -kEnotdir;
+                }
+            }
+            const auto folded = base::FoldOntoPath(prefix, component, next, sizeof(next));
+            if (!folded.ok) {
+                return -kEnametoolong;
+            }
+            std::copy_n(next, folded.length + 1, prefix);
+        }
+    }
     const base::Folded kFold = base::FoldOntoPath(kBase, kRawPath.get(), out, cap);
     if (!kFold.ok) {
         return -kEnametoolong;

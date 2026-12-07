@@ -24,6 +24,7 @@
 #include "cinux/ref_count.hpp"
 #include "cinux/shared.hpp"
 #include "cinux/spin_mutex.hpp"
+#include "kernel/arch/context.hpp"
 #include "kernel/syscall/signal.hpp"
 #include "kernel/syscall/syscall.hpp"
 
@@ -48,6 +49,35 @@ enum class SignalDisposition : unsigned char {
     kStop,       ///< The task parks in the stopped state until continued.
 };
 
+/// Information retained for a coalesced standard signal.
+struct PendingSignal {
+    int          code = 0;
+    unsigned int pid = 0, uid = 0;
+    int          status = 0;
+};
+/// Per-thread alternate signal stack; dispositions may be shared, stacks may not.
+struct SignalStack {
+    unsigned long long pointer = 0, size = 0;
+};
+/// True when rsp lies in this task's currently enabled alternate stack.
+bool OnSignalStack(const Task& task, unsigned long long rsp);
+
+#if !defined(__arm__)
+/// Linux x86-64 ucontext prefix and complete libc sigset storage.
+struct SignalUserContext {
+    unsigned long long flags = 0, link = 0;
+    unsigned long long stack_pointer = 0;
+    unsigned int       stack_flags = 2, padding = 0;
+    unsigned long long stack_size = 0;
+    unsigned long long registers[23]{};
+    unsigned long long fpstate = 0;
+    unsigned long long reserved[8]{};
+    unsigned long long mask[16]{};
+};
+static_assert(offsetof(SignalUserContext, registers) == 40);
+static_assert(offsetof(SignalUserContext, mask) == 296);
+#endif
+
 /**
  * @brief         One task's whole signal world.
  * @note          Zeroed is a valid state: every action default, nothing
@@ -65,6 +95,7 @@ struct SignalState : cinux::base::RefCount<> {
     cinux::syscall::SigAction actions[cinux::syscall::kSignalCount] =
         {};                                  ///< Per-signal disposition.
     cinux::syscall::SigSet         blocked;  ///< Held back until unblocked.
+    PendingSignal                  details[cinux::syscall::kSignalCount]{};
     cinux::syscall::SigSet         pending;  ///< Sent, awaiting a delivery window.
     cinux::syscall::SigSet         wait_restore;
     bool                           wait_restore_pending = false;
@@ -112,7 +143,7 @@ struct SignalState : cinux::base::RefCount<> {
  * @since         0.1.0
  * @ingroup       kernel_proc
  */
-struct SigReturnContext {
+struct alignas(16) SigReturnContext {
     unsigned long long     user_rsp{};   ///< The interrupted stack pointer.
     unsigned long long     rcx{};        ///< The interrupted return address.
     unsigned long long     r11{};        ///< The interrupted flags.
@@ -130,10 +161,14 @@ struct SigReturnContext {
     unsigned long long     r14{};        ///< Callee-saved.
     unsigned long long     r15{};        ///< Callee-saved.
     cinux::syscall::SigSet old_blocked;  ///< The mask before delivery widened it.
-    unsigned long long     reserved{};   ///< Padding to a sixteen-byte multiple.
+    unsigned long long     reserved{};   ///< Delivery flags selecting the public ucontext.
+#if !defined(__arm__)
+    SignalUserContext context{};    ///< Handler-visible Linux ucontext.
+    unsigned char     info[128]{};  ///< Handler-visible Linux siginfo.
+    arch::FpuImage    fpu{};        ///< Interrupted x87, MXCSR and SSE state.
+#endif
 };
-
-static_assert(sizeof(SigReturnContext) == 144, "the context is eighteen quadwords");
+static_assert(sizeof(SigReturnContext) % 16 == 0);
 
 /**
  * @brief         Whether a handler may be installed for this signal.
@@ -184,7 +219,9 @@ static_assert(sizeof(SigReturnContext) == 144, "the context is eighteen quadword
  * @since         0.1.0
  * @ingroup       kernel_proc
  */
-bool SendSignal(Task& target, int number);
+bool SendSignal(Task& target, int number, const PendingSignal* details = nullptr);
+/// Queue SIGCHLD with the child's identity and current lifecycle event.
+void SendChildSignal(Task& parent, const Task& child);
 
 /** @brief Reads pending and blocked sets with IRQ-safe exclusion against senders. */
 [[nodiscard]] bool HasPendingSignal(const Task& task);

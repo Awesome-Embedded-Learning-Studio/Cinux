@@ -9,16 +9,15 @@
 #include "kernel/mm/address_space.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/page_walk.hpp"
-#include "kernel/mm/vma.hpp"
 #include "kernel/mm/pmm.hpp"
+#include "kernel/mm/vma.hpp"
+#include "kernel/mm/vmm.hpp"
 
 namespace cinux::mm::cow {
 
 namespace {
 
 using cinux::arch::page::Entry;
-constexpr auto kUserWritable = cinux::arch::page::kWritable;  // NOLINT(readability-identifier-naming)
-using walk::FindSlot;
 using walk::EntriesAt;
 
 struct CloneWalk {
@@ -27,56 +26,58 @@ struct CloneWalk {
     const VmaStore* ranges;
 };
 
-void share_leaf(Entry& slot, unsigned long spot, const CloneWalk& context) {
-    const unsigned long long kTarget = walk::EntryTarget(slot);
-    // Read the leaf before any marking: a leaf that already lost its
-    // write permission is a shared page joining one more address space,
-    // which is how the child-side hook counts its retain.
-    const bool kParentWasShared = !cinux::arch::page::LeafTermsOf(slot).has(kUserWritable);
+[[nodiscard]] bool share_leaf(Entry& slot, unsigned long spot, const CloneWalk& context) {
+    const auto kTarget = walk::EntryTarget(slot);
     VmaRegion  region{};
-    const bool kCovered = context.ranges != nullptr && context.ranges->lookup(spot, region);
-    const VmaRegion* const kRegion = kCovered ? &region : nullptr;
-    if (kRegion != nullptr && kRegion->kind == VmaKind::kDevice) {
-        return;
+    if (context.ranges != nullptr && context.ranges->lookup(spot, region) &&
+        (region.kind == VmaKind::kDevice || region.shared.holds())) {
+        // The copied VMA owns the backing. The child acquires a mapping
+        // reference only when its first access actually maps the frame.
+        return true;
     }
-    if (kRegion != nullptr && kRegion->shared.holds()) {
-        Pmm::self().retain_frame(base::PhysAddr{static_cast<unsigned long>(kTarget)});
-        return;
+    if (!MarkPageShared(context.parent_root, spot) ||
+        !context.child->map_user(spot, kTarget, cinux::arch::page::LeafTermsOf(slot))) {
+        return false;
     }
-    cinux::base::safety::Check(MarkPageShared(context.parent_root, spot),
-                               "fork clone lost a parent page");
-    Entry terms = cinux::arch::page::LeafTermsOf(slot);
-    cinux::base::safety::Check(context.child->map_user(spot, kTarget, terms),
-                               "fork clone refused a map");
-    cinux::base::safety::Check(MarkChildShared(context.child->root(), spot, kParentWasShared),
-                               "fork clone lost a child page");
+    if (!MarkChildShared(context.child->root(), spot)) {
+        // No reference was acquired. Remove the unpublished PTE before
+        // teardown can mistake it for a mapping that owns the frame.
+        KernelTables tables;
+        static_cast<void>(walk::UnmapPage(tables, context.child->root(), spot));
+        return false;
+    }
+    return true;
 }
 
 [[nodiscard]] walk::WalkLevel level_below(walk::WalkLevel level) {
     return static_cast<walk::WalkLevel>(static_cast<unsigned char>(level) + 1);
 }
 
-void descend(Entry* table, walk::WalkLevel level, unsigned long base, const CloneWalk& context);
+[[nodiscard]] bool descend(Entry* table, walk::WalkLevel level, unsigned long base,
+                           const CloneWalk& context);
 
-void share_entry(Entry& slot, walk::WalkLevel level, unsigned long spot, const CloneWalk& context) {
+[[nodiscard]] bool share_entry(Entry& slot, walk::WalkLevel level, unsigned long spot,
+                               const CloneWalk& context) {
     if (walk::IsLeafLevel(level)) {
-        share_leaf(slot, spot, context);
-        return;
+        return share_leaf(slot, spot, context);
     }
     cinux::base::safety::Check(cinux::arch::page::IsTableEntry(slot, level),
                                "user half holds a large page");
-    descend(cinux::base::PtrAt<Entry>(cinux::mm::DirectMapVirt(walk::TableTarget(slot))),
-            level_below(level), spot, context);
+    return descend(cinux::base::PtrAt<Entry>(cinux::mm::DirectMapVirt(walk::TableTarget(slot))),
+                   level_below(level), spot, context);
 }
 
-void descend(Entry* table, walk::WalkLevel level, unsigned long base, const CloneWalk& context) {
+[[nodiscard]] bool descend(Entry* table, walk::WalkLevel level, unsigned long base,
+                           const CloneWalk& context) {
     const unsigned char kShift = walk::IndexRange(level).low;
     for (unsigned long index = 0; index < EntriesAt(level); ++index) {
         Entry& slot = table[index];
-        if (cinux::arch::page::IsPresent(slot)) {
-            share_entry(slot, level, base | (index << kShift), context);
+        if (cinux::arch::page::IsPresent(slot) &&
+            !share_entry(slot, level, base | (index << kShift), context)) {
+            return false;
         }
     }
+    return true;
 }
 
 }  // namespace
@@ -98,8 +99,10 @@ bool CloneInto(const AddressSpace& parent, AddressSpace& child, const VmaStore* 
         if (!cinux::arch::page::IsPresent(leaf)) {
             continue;
         }
-        descend(cinux::base::PtrAt<Entry>(cinux::mm::DirectMapVirt(walk::TableTarget(leaf))),
-                level_below(kRootLevel), slot << walk::IndexRange(kRootLevel).low, kContext);
+        if (!descend(cinux::base::PtrAt<Entry>(cinux::mm::DirectMapVirt(walk::TableTarget(leaf))),
+                     level_below(kRootLevel), slot << walk::IndexRange(kRootLevel).low, kContext)) {
+            return false;
+        }
     }
     return true;
 }
@@ -110,7 +113,14 @@ AddressSpace* CloneSharedSpace(const AddressSpace& parent, const VmaStore* range
         delete kChild;
         return nullptr;
     }
-    if (!CloneInto(parent, *kChild, ranges)) {
+    const bool kCloned = CloneInto(parent, *kChild, ranges);
+    // Every leaf the walk marked lost its write permission on the calling
+    // processor only. The parent's other threads may hold the writable
+    // translation elsewhere, and through it they would write straight
+    // into the frame the child now shares. A partial walk is flushed too:
+    // the leaves it did mark are already read-only in the table.
+    arch::space::FlushRemote();
+    if (!kCloned) {
         kChild->teardown();
         delete kChild;
         return nullptr;
@@ -131,12 +141,13 @@ AddressSpace* CloneSharedSpace(const AddressSpace& parent, const VmaStore* range
 /// owner it already had, then the new mapping joins it: two walkers,
 /// not one. Without the owner's own share the first teardown would free
 /// a frame the other world still walks.
-void RetainFrame(unsigned long long frame) {
+bool RetainFrame(unsigned long long frame) {
     auto& allocator = Pmm::self();
-    if (allocator.frame_shares(base::PhysAddr{static_cast<unsigned long>(frame)}) == 0) {
-        allocator.retain_frame(base::PhysAddr{static_cast<unsigned long>(frame)});
+    const base::PhysAddr kPhysical{static_cast<unsigned long>(frame)};
+    if (allocator.frame_shares(kPhysical) == 0 && !allocator.retain_frame(kPhysical)) {
+        return false;
     }
-    allocator.retain_frame(base::PhysAddr{static_cast<unsigned long>(frame)});
+    return allocator.retain_frame(kPhysical);
 }
 
 /// How many spaces still translate this frame.

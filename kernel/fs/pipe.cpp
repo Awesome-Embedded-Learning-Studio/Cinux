@@ -57,8 +57,12 @@ base::Result<unsigned long> Pipe::pull(void* sink, unsigned long count, bool non
         bool          closed;
         {
             const auto kGate = ring_gate_.guard();
+            const bool was_full = ring_.count() == kPipeBytes;
             while (taken < count && ring_.pop(kOut[taken])) {
                 ++taken;
+            }
+            if (was_full && taken != 0) {
+                ++output_sequence_;
             }
             closed = writers_ == 0;
         }
@@ -90,6 +94,7 @@ base::Result<unsigned long> Pipe::push(const void* source, unsigned long count) 
             if (!ring_.push(kIn[put])) {
                 return base::KernelError::kOutOfMemory;
             }
+            ++input_sequence_;
         }
         ++put;
         readable_.post();
@@ -113,6 +118,9 @@ base::KernelError Pipe::push_available(unsigned char byte) {
         const auto kGate = ring_gate_.guard();
         broken           = readers_ == 0;
         written          = !broken && ring_.push(byte);
+        if (written) {
+            ++input_sequence_;
+        }
     }
     if (!written) {
         writable_.post();
@@ -144,6 +152,9 @@ void Pipe::add_reader() {
 void Pipe::drop_reader() {
     const auto kGate = ring_gate_.guard();
     --readers_;
+    if (readers_ == 0) {
+        ++close_sequence_;
+    }
 }
 
 void Pipe::add_writer() {
@@ -159,10 +170,37 @@ void Pipe::drop_writer() {
             --writers_;
         }
         closed = writers_ == 0;
+        if (closed) {
+            ++close_sequence_;
+        }
     }
     if (closed) {
         readable_.post();
     }
+}
+
+PollState Pipe::poll_state(unsigned int events, bool write_end) const {
+    const auto     guard = ring_gate_.guard();
+    unsigned short ready = 0;
+    if (write_end) {
+        if (ring_.count() < kPipeBytes) {
+            ready |= events & 4U;
+        }
+        if (readers_ == 0) {
+            ready |= 8U;
+        }
+    } else {
+        if (ring_.count() != 0) {
+            ready |= events & 1U;
+        }
+        if (writers_ == 0) {
+            ready |= 16U;
+        }
+    }
+    return {.ready   = ready,
+            .input   = input_sequence_,
+            .output  = output_sequence_,
+            .closure = close_sequence_};
 }
 
 bool Pipe::has_bytes() const {

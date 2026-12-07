@@ -4,6 +4,7 @@
 
 #endif
 
+#include "cinux/byte_order.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/mm/layout.hpp"
@@ -60,7 +61,8 @@ constexpr unsigned long long kDeliveryBytes = kRedZoneBytes + 15 + sizeof(SigRet
 bool stack_holds_delivery(unsigned long long rsp) {
     const Task* const kSelf = Scheduler::self().current();
     return rsp >= kDeliveryBytes && kSelf != nullptr && kSelf->vmas.holds() &&
-           kSelf->vmas->stack_contains(rsp - kDeliveryBytes, kDeliveryBytes);
+           (kSelf->vmas->stack_contains(rsp - kDeliveryBytes, kDeliveryBytes) ||
+            (OnSignalStack(*kSelf, rsp - 1) && OnSignalStack(*kSelf, rsp - kDeliveryBytes)));
 }
 
 #endif
@@ -125,18 +127,32 @@ void die_by_signal(int number) {
  * @ingroup       kernel_proc
  */
 bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
-                         const SigSet& blocked_before) {
+                         const SigSet& blocked_before, const PendingSignal& details) {
+    const Task*              self              = Scheduler::self().current();
+    const bool               already_alternate = OnSignalStack(*self, frame.user_rsp);
+    const unsigned long long top =
+        (act.flags & syscall::kSaOnstack) != 0 && self->signal_stack.size != 0 && !already_alternate
+            ? self->signal_stack.pointer + self->signal_stack.size
+            : frame.user_rsp;
 #if defined(__arm__)
     const bool realtime = (act.flags & syscall::kSaSiginfo) != 0;
     const unsigned long prefix = realtime ? 0 : 128;
     const unsigned long bytes = sizeof(arch::ArmSignalFrame) - prefix;
-    const unsigned long context = (frame.user_rsp - bytes) & ~7UL;
-    const Task* self = Scheduler::self().current();
-    if (frame.user_rsp < bytes || !self->vmas.holds() ||
-        !self->vmas->stack_contains(context, bytes)) return false;
+    const unsigned long context  = (top - bytes) & ~7UL;
+    if (top < bytes || !self->vmas.holds() ||
+        !(self->vmas->stack_contains(context, bytes) ||
+          (OnSignalStack(*self, context) && OnSignalStack(*self, context + bytes - 1))))
+        return false;
     arch::ArmSignalFrame image{};
     arch::SaveSignalRegisters(frame, image);
     image.info[0] = number;
+    image.info[2]  = static_cast<unsigned int>(details.code);
+    image.info[3]  = details.pid;
+    image.info[4]  = details.uid;
+    image.info[5]  = static_cast<unsigned int>(details.status);
+    image.stack[0] = static_cast<unsigned int>(self->signal_stack.pointer);
+    image.stack[1] = self->signal_stack.size == 0 ? 2 : already_alternate ? 1 : 0;
+    image.stack[2] = static_cast<unsigned int>(self->signal_stack.size);
     image.oldmask = static_cast<unsigned int>(blocked_before.raw);
     image.mask[0] = static_cast<unsigned int>(blocked_before.raw);
     image.mask[1] = static_cast<unsigned int>(blocked_before.raw >> 32);
@@ -155,11 +171,10 @@ bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
     frame.rdx = context + 128;
     return true;
 #else
-    if (!stack_holds_delivery(frame.user_rsp)) {
+    if (!stack_holds_delivery(top)) {
         return false;
     }
-    const unsigned long long kContext =
-        (frame.user_rsp - kRedZoneBytes - sizeof(SigReturnContext)) & ~0xFULL;
+    const unsigned long long kContext = (top - kRedZoneBytes - sizeof(SigReturnContext)) & ~0xFULL;
     const unsigned long long kReturnSlot = kContext - 8;
     SigReturnContext         image{};
     image.user_rsp    = frame.user_rsp;
@@ -179,7 +194,49 @@ bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
     image.r14         = frame.r14;
     image.r15         = frame.r15;
     image.old_blocked = blocked_before;
-    image.reserved    = 0;
+    image.reserved        = act.flags & syscall::kSaSiginfo;
+    auto& context         = image.context;
+    context.stack_pointer = self->signal_stack.pointer;
+    context.stack_size    = self->signal_stack.size;
+    context.stack_flags   = self->signal_stack.size == 0 ? 2 : already_alternate ? 1 : 0;
+    const unsigned long long registers[23] = {frame.r8,
+                                              frame.r9,
+                                              frame.r10,
+                                              frame.r11,
+                                              frame.r12,
+                                              frame.r13,
+                                              frame.r14,
+                                              frame.r15,
+                                              frame.rdi,
+                                              frame.rsi,
+                                              frame.rbp,
+                                              frame.rbx,
+                                              frame.rdx,
+                                              frame.rax,
+                                              frame.rcx,
+                                              frame.user_rsp,
+                                              frame.rcx,
+                                              frame.r11,
+                                              0x002B000000000023ULL,
+                                              0,
+                                              0,
+                                              blocked_before.raw,
+                                              0};
+    for (unsigned n = 0; n < 23; ++n) {
+        context.registers[n] = registers[n];
+    }
+    context.fpstate = kContext + offsetof(SigReturnContext, fpu);
+    context.mask[0] = blocked_before.raw;
+    base::WriteWord32(image.info, 0, static_cast<unsigned int>(number));
+    base::WriteWord32(image.info, 8, static_cast<unsigned int>(details.code));
+    base::WriteWord32(image.info, 16, details.pid);
+    base::WriteWord32(image.info, 20, details.uid);
+    base::WriteWord32(image.info, 24, static_cast<unsigned int>(details.status));
+    if (self->fpu_gate_depth != 0) {
+        image.fpu = self->entry_fpu;
+    } else {
+        arch::SaveFpu(image.fpu);
+    }
     const unsigned long long kReturnAddress =
         (act.flags & cinux::syscall::kSaRestorer) != 0 ? act.restorer : SignalTrampolineAddress();
     if (!cinux::syscall::uaccess::CopyToUser(kContext, &image, sizeof(image)) ||
@@ -191,11 +248,20 @@ bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
     frame.rcx      = act.handler;
     frame.rdi      = static_cast<unsigned long long>(number);
     frame.rax      = 0;
+    if ((act.flags & syscall::kSaSiginfo) != 0) {
+        frame.rsi = kContext + offsetof(SigReturnContext, info);
+        frame.rdx = kContext + offsetof(SigReturnContext, context);
+    }
     return true;
 #endif
 }
 
 }  // namespace
+
+bool OnSignalStack(const Task& task, unsigned long long rsp) {
+    return task.signal_stack.size != 0 && rsp >= task.signal_stack.pointer &&
+           rsp - task.signal_stack.pointer < task.signal_stack.size;
+}
 
 bool SignalCatchable(int number) {
     return number >= 1 && number <= kSignalCount && number != cinux::syscall::kSigKill &&
@@ -252,7 +318,7 @@ bool HasPendingSignal(const Task& task) {
     return task.signals->pending.has(~task.signals->blocked);
 }
 
-bool SendSignal(Task& target, int number) {
+bool SendSignal(Task& target, int number, const PendingSignal* supplied) {
     if (number < 1 || number > kSignalCount) {
         return false;
     }
@@ -270,19 +336,47 @@ bool SendSignal(Task& target, int number) {
         if (number == cinux::syscall::kSigCont) {
             target.signals->pending = target.signals->pending & ~stop_class_mask();
         }
+        if (!target.signals->pending.has(bit_for(number))) {
+            const Task* sender = Scheduler::self().current();
+            target.signals->details[number - 1] =
+                supplied != nullptr
+                    ? *supplied
+                    : PendingSignal{
+                          .code = 0,
+                          .pid  = sender != nullptr ? static_cast<unsigned int>(sender->tgid) : 0,
+                          .uid  = sender != nullptr ? sender->uid : 0};
+        }
         target.signals->pending = target.signals->pending | bit_for(number);
     }
     if (target.state == TaskState::kStopped &&
         (number == cinux::syscall::kSigCont || number == cinux::syscall::kSigKill)) {
-        Scheduler::self().resume(target);
+        Scheduler::self().resume(target, number == cinux::syscall::kSigCont);
         return true;
     }
     const bool kStopsNow =
         action.handler == kSignalDefault && DefaultDisposition(number) == SignalDisposition::kStop;
     if (target.state == TaskState::kReady && kStopsNow) {
-        Scheduler::self().withdraw(target);
+        Scheduler::self().withdraw(target, number);
     }
     return true;
+}
+
+void SendChildSignal(Task& parent, const Task& child) {
+    const bool          stopped      = child.state == TaskState::kStopped;
+    const bool          continued    = child.state == TaskState::kReady && child.wait_continued;
+    const auto          death_signal = static_cast<unsigned int>(child.exit_code) & 0x7f;
+    const PendingSignal details{.code   = stopped             ? 5
+                                          : continued         ? 6
+                                          : death_signal == 0 ? 1
+                                                              : 2,
+                                .pid    = static_cast<unsigned int>(child.tgid),
+                                .uid    = child.uid,
+                                .status = stopped     ? child.wait_stop_signal
+                                          : continued ? syscall::kSigCont
+                                          : death_signal == 0
+                                              ? static_cast<int>(child.exit_code >> 8)
+                                              : static_cast<int>(death_signal)};
+    SendSignal(parent, syscall::kSigChld, &details);
 }
 
 void FinishSignalWait(Task& task, SigSet restore) {
@@ -306,11 +400,13 @@ bool DeliverPendingSignals(SyscallFrame& frame) {
     for (;;) {
         int       number = 0;
         SigAction action{};
+        PendingSignal details{};
         {
             const arch::IrqGuard kIrq;
             const auto           kGate = kSelf->signals->gate.guard();
             number                     = lowest_runnable(*kSelf->signals);
             if (number != 0) {
+                details                 = kSelf->signals->details[number - 1];
                 action                  = kSelf->signals->actions[number - 1];
                 kSelf->signals->pending = kSelf->signals->pending & ~bit_for(number);
                 if ((action.flags & cinux::syscall::kSaResethand) != 0) {
@@ -331,12 +427,12 @@ bool DeliverPendingSignals(SyscallFrame& frame) {
                 break;
             }
             if (DefaultDisposition(kNumber) == SignalDisposition::kStop) {
-                Scheduler::self().stop_current();
+                Scheduler::self().stop_current(kNumber);
                 break;
             }
             continue;
         }
-        if (frame_handler_entry(frame, kNumber, action, kReturnMask)) {
+        if (frame_handler_entry(frame, kNumber, action, kReturnMask, details)) {
             apply_handler_mask(*kSelf, action, kNumber);
             rewrote = true;
         } else {

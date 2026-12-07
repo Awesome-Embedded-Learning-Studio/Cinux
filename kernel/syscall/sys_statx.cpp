@@ -85,6 +85,8 @@ void WriteStatxRecord(unsigned char* sink, const fs::FsStat& probed) {
     record->mask       = kStatxBasicStats;
     record->blksize    = 4096;
     record->nlink      = static_cast<std::uint32_t>(probed.links);
+    record->uid        = probed.uid;
+    record->gid        = probed.gid;
     record->mode       = static_cast<std::uint16_t>(probed.mode);
     record->ino        = probed.ino;
     record->size       = probed.size;
@@ -92,8 +94,8 @@ void WriteStatxRecord(unsigned char* sink, const fs::FsStat& probed) {
     record->rdev_major = static_cast<std::uint32_t>(probed.rdev >> 8U);
     record->rdev_minor = static_cast<std::uint32_t>(probed.rdev & 0xFFU);
     record->mtime_sec  = static_cast<std::int64_t>(probed.mtime);
-    record->atime_sec  = record->mtime_sec;
-    record->ctime_sec  = record->mtime_sec;
+    record->atime_sec  = static_cast<std::int64_t>(probed.atime);
+    record->ctime_sec  = static_cast<std::int64_t>(probed.ctime);
 }
 
 long long HandleStatx(const SyscallFrame& frame) {

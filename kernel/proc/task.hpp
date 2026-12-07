@@ -114,8 +114,8 @@ struct Task : cinux::base::container::SelfNode<Task> {
     unsigned long long                     sid{};
     /// Credentials, scalars over a ledger: who the task is, who it
     /// acts as. Fork copies the row whole, exec keeps it, and the set
-    /// faces below are the only writers. No permission gate consults
-    /// them yet — the marker pen exists, the fence does not.
+    /// faces below are the only writers. Filesystem DAC checks use
+    /// effective IDs; access uses real IDs unless AT_EACCESS is requested.
     std::uint32_t                          uid{};
     std::uint32_t                          euid{};
     std::uint32_t                          gid{};
@@ -124,6 +124,10 @@ struct Task : cinux::base::container::SelfNode<Task> {
     std::uint32_t                          supplementary_groups[16]{};   ///< Extra group IDs.
     unsigned int                           supplementary_group_count{};  ///< Populated group IDs.
     Task*              parent{};     ///< Who may wait for this task; null when nobody can.
+    unsigned long long cpu_ticks{};  ///< Timer samples while executing on a CPU.
+    unsigned long long children_cpu_ticks{};  ///< Reaped descendants' CPU samples.
+    int                wait_stop_signal{};    ///< Unconsumed stop event, zero when absent.
+    bool               wait_continued{};      ///< Unconsumed continuation event.
     long long          exit_code{};  ///< What a zombie has to hand its parent.
     /// Set on a thread-group member a sibling's exit_group named but
     /// could not retire on the spot (a parked member whose wait queue
@@ -193,6 +197,7 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// resets all three. A CLONE_SIGHAND clone shares the whole object
     /// with its maker, so the group answers one handler table.
     cinux::base::Shared<SignalState> signals = cinux::base::MakeShared<SignalState>();
+    SignalStack                      signal_stack{};  ///< Per-thread sigaltstack descriptor.
     unsigned long long               real_deadline_ns{};
     unsigned long long               real_interval_ns{};
     /// User address the task asked the kernel to zero when it dies
@@ -200,6 +205,7 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// Zero means the task asked for nothing; clone's CLEARTID flag
     /// re-arms it per thread.
     unsigned long long               clear_child_tid{};
+    unsigned long long               robust_list{};  ///< Per-thread userspace robust-list head.
     unsigned long long set_child_tid{};  ///< Written in the child's own world before first return.
     /// The exact word this task parks on in the futex table; the
     /// bucket only narrows the search, this key decides the match.

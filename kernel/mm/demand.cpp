@@ -71,6 +71,28 @@ using arch::page::Entry;
     return true;
 }
 
+/// @brief Maps one page of a SysV shared segment onto the segment's own
+///        frame. The mapping's frame reference is taken first, so a
+///        refused retain or a refused map leaves nothing held.
+[[nodiscard]] bool map_shared_page(const AddressSpace& space, const VmaRegion& region,
+                                   unsigned long page) {
+    const auto& pages  = region.shared->pages;
+    const auto  kIndex = (page - region.shared->start) / kSize;
+    if (kIndex >= pages->count) {
+        return false;
+    }
+    const auto kPhysical = pages->frames[kIndex];
+    if (!Pmm::self().retain_frame(base::PhysAddr{kPhysical})) {
+        return false;
+    }
+    if (!space.map_user(page, kPhysical, arch::page::UserLeafTerms(region.writable, false))) {
+        static_cast<void>(Pmm::self().release_frame(base::PhysAddr{kPhysical}));
+        return false;
+    }
+    arch::space::InvalidatePage(page);
+    return true;
+}
+
 }  // namespace
 
 FillOutcome FillPage(const AddressSpace& space, const VmaStore& ranges, unsigned long long address,
@@ -110,19 +132,8 @@ FillOutcome FillPage(const AddressSpace& space, const VmaStore& ranges, unsigned
             return FillOutcome::kRetry;
         }
         if (kRegion->shared.holds()) {
-            const auto& pages  = kRegion->shared->pages;
-            const auto  kIndex = (kPage - kRegion->shared->start) / kSize;
-            if (kIndex >= pages->count) {
-                return FillOutcome::kUnhandled;
-            }
-            const auto kPhysical = pages->frames[kIndex];
-            if (!space.map_user(kPage, kPhysical,
-                                arch::page::UserLeafTerms(kRegion->writable, false))) {
-                return FillOutcome::kUnhandled;
-            }
-            Pmm::self().retain_frame(base::PhysAddr{kPhysical});
-            arch::space::InvalidatePage(kPage);
-            return FillOutcome::kFilled;
+            return map_shared_page(space, *kRegion, kPage) ? FillOutcome::kFilled
+                                                           : FillOutcome::kUnhandled;
         }
         if (kRegion->kind == VmaKind::kDevice) {
             return map_device_page(space, *kRegion, kPage) ? FillOutcome::kFilled

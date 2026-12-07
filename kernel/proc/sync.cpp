@@ -101,6 +101,9 @@ void Spinlock::lock() {
     irq_state_ = kIrq;
     owner_cpu_.store(kCpu, std::memory_order_relaxed);
     SpinLedger& ledger = ledger_ != nullptr ? *ledger_ : DefaultSpinLedger();
+    if (name_ != nullptr) {
+        ledger.name_lock(this, name_);
+    }
     ledger.note_acquire(this);
     holder_ = Scheduler::self().current();
 }

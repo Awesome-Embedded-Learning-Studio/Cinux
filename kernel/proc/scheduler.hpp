@@ -70,7 +70,9 @@ class SchedulingClass;
  */
 struct ChildReceipt {
     unsigned long long pid;   ///< The child the wait retired.
-    long long          code;  ///< The exit word it died carrying.
+    long long          code;  ///< Encoded exit, stop or continuation status.
+    unsigned long long cpu_ticks = 0;      ///< CPU samples charged to this child.
+    bool               reaped    = false;  ///< True only for a consumed exit event.
 };
 
 /**
@@ -365,7 +367,8 @@ public:
      * @since         0.2.0
      * @ingroup       kernel_proc
      */
-    bool wait_child(long long wanted, bool no_hang, ChildReceipt& receipt);
+    bool wait_child(long long wanted, bool no_hang, ChildReceipt& receipt, unsigned options = 4,
+                    bool nowait = false);
 
     /**
      * @brief         Walk every task on the roll, caller's visit in hand.
@@ -466,7 +469,7 @@ public:
      * @since         0.7.0
      * @ingroup       kernel_proc
      */
-    void stop_current();
+    void stop_current(int signal = 19);
 
     /**
      * @brief         Put one stopped task back into the ready queue.
@@ -478,7 +481,7 @@ public:
      * @since         0.7.0
      * @ingroup       kernel_proc
      */
-    void resume(Task& task);
+    void resume(Task& task, bool continued = true);
 
     /**
      * @brief         Take a ready task out of its class queue, halted.
@@ -494,7 +497,7 @@ public:
      * @since         0.7.0
      * @ingroup       kernel_proc
      */
-    bool withdraw(Task& task);
+    bool withdraw(Task& task, int signal = 19);
 
     /**
      * @brief         Hand the CPU to the ready queue until it drains.
@@ -613,7 +616,9 @@ private:
     /// Thread-group members (pid other than tgid) are never eligible:
     /// they exit straight to reclaim, and a joiner watches the tid
     /// word instead of waiting.
-    Task*               take_zombie_child(Task& watcher, long long wanted, bool& has_eligible);
+    Task* take_zombie_child(Task& watcher, long long wanted, bool& has_eligible, unsigned options,
+                            bool nowait, ChildReceipt& receipt);
+    void  notify_child_state(Task& task);
     /** @brief Finds a living user init other than the retiring task. */
     [[nodiscard]] Task* find_adopter(const Task& dying);
     void                detach_offspring(Task& dying);
@@ -635,11 +640,11 @@ private:
     /// Parked tasks carrying a deadline, walked by the timer interrupt.
     cinux::base::container::SelfList<Task, &Task::timed_park_link>               timed_waiters_;
     /// Earliest deadline on that list; ~0 while nobody parks timed.
-    std::atomic<unsigned long long>                                             next_park_deadline_ns_{~0ULL};
+    std::atomic<unsigned long long> next_park_deadline_ns_{~0ULL};
     void expire_timed_parks(unsigned long long now_ns);
     cinux::base::container::StaticStack<SchedulingClass*, kMaxSchedulingClasses> classes_  = {};
     unsigned long long                                                           next_pid_ = 1;
-    unsigned long long                                                           ready_refusals_ = 0;
+    unsigned long long ready_refusals_                                                     = 0;
     std::atomic<bool>                                                            preemption_{false};
 };
 

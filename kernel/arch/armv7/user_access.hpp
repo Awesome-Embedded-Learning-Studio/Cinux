@@ -189,4 +189,6 @@ bool MoveUserBytes(unsigned long long destination, unsigned long long source,
  */
 inline void ArmUserWindows(bool /*supported*/) {}
 
+bool CompareExchangeUserWord(unsigned long long address, unsigned& expected, unsigned desired);
+
 }  // namespace cinux::arch

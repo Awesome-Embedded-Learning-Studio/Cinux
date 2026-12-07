@@ -39,6 +39,7 @@
 #include "kernel/fs/ext2/ext2_mutation.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/sync.hpp"
 
 namespace cinux::fs::ext2 {
@@ -78,19 +79,19 @@ void entry_bytes(std::uint8_t* out, unsigned long ino, std::string_view name) {
 
 }  // namespace
 
-base::Result<FsNode> Ext2::make_file(std::string_view path) {
+base::Result<FsNode> Ext2::make_file(std::string_view path, unsigned mode) {
     const proc::MutexGuard kGate(write_gate_);
-    return make_file_locked(path);
+    return make_file_locked(path, mode);
 }
-base::Result<FsNode> Ext2::make_file_held(std::string_view path) {
+base::Result<FsNode> Ext2::make_file_held(std::string_view path, unsigned mode) {
     const proc::MutexGuard kGate(write_gate_);
-    const auto             kNode = make_file_locked(path);
+    const auto             kNode = make_file_locked(path, mode);
     if (kNode.ok()) {
         retain_locked(kNode.value());
     }
     return kNode;
 }
-base::Result<FsNode> Ext2::make_file_locked(std::string_view path) {
+base::Result<FsNode> Ext2::make_file_locked(std::string_view path, unsigned mode) {
     if (!mounted_) {
         return base::KernelError::kIOError;
     }
@@ -106,23 +107,24 @@ base::Result<FsNode> Ext2::make_file_locked(std::string_view path) {
         return kParentNode.error();
     }
     static_cast<void>(kHadSlash);
-    return seat_new_file(kParentNode.value().ino, leaf);
+    return seat_new_file(kParentNode.value().ino, leaf, mode);
 }
 
-base::Result<FsNode> Ext2::make_file_at(FsNode base, std::string_view name) {
+base::Result<FsNode> Ext2::make_file_at(FsNode base, std::string_view name, unsigned mode) {
     const proc::MutexGuard kGate(write_gate_);
     if (!mounted_ || base.type != InodeType::kDirectory || name.empty() ||
         name.size() >= kFsNameMax || name.contains('/')) {
         return base::KernelError::kInvalidArgument;
     }
-    const auto kNode = seat_new_file(base.ino, name);
+    const auto kNode = seat_new_file(base.ino, name, mode);
     if (kNode.ok()) {
         retain_locked(kNode.value());
     }
     return kNode;
 }
 
-base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_view leaf) {
+base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_view leaf,
+                                         unsigned mode) {
     const base::Result<Inode> kParentRead = read_inode(parent_ino);
     if (!kParentRead.ok()) {
         return kParentRead.error();
@@ -132,6 +134,10 @@ base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_v
     }
     if (kParentRead.value().i_links_count == 0) {
         return base::KernelError::kNotFound;
+    }
+    const auto credentials = proc::CurrentCredentials();
+    if (!inode_allows(kParentRead.value(), credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
     }
     Inode parent_inode = kParentRead.value();
 
@@ -149,8 +155,8 @@ base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_v
     }
 
     const std::uint32_t kStamp = now_stamp();
-    const Inode         kFresh{
-        .i_mode        = static_cast<std::uint16_t>(kFsFileMode),
+    Inode               kFresh{
+        .i_mode        = static_cast<std::uint16_t>(0100000U | (mode & 07777U)),
         .i_uid         = 0,
         .i_size        = 0,
         .i_atime       = kStamp,
@@ -169,6 +175,8 @@ base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_v
         .i_faddr       = 0,
         .i_osd2        = {},
     };
+    set_owner(kFresh, credentials.uid,
+              (parent_inode.i_mode & 02000U) != 0 ? inode_gid(parent_inode) : credentials.gid);
     if (!write_inode(kIno.value(), kFresh)) {
         free_inode(kIno.value());
         return base::KernelError::kIOError;
@@ -180,7 +188,7 @@ base::Result<FsNode> Ext2::seat_new_file(unsigned long parent_ino, std::string_v
     return FsNode{.opaque = nullptr, .type = InodeType::kFile, .ino = kIno.value(), .size = 0};
 }
 
-base::Result<FsNode> Ext2::make_dir(std::string_view path) {
+base::Result<FsNode> Ext2::make_dir(std::string_view path, unsigned mode) {
     const proc::MutexGuard kGate(write_gate_);
     if (!mounted_) {
         return base::KernelError::kIOError;
@@ -203,6 +211,10 @@ base::Result<FsNode> Ext2::make_dir(std::string_view path) {
     if (!IsDirectoryMode(kParentRead.value().i_mode)) {
         return base::KernelError::kNotADirectory;
     }
+    const auto credentials = proc::CurrentCredentials();
+    if (!inode_allows(kParentRead.value(), credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
     Inode                             parent_inode = kParentRead.value();
     const base::Result<unsigned long> kExisting    = lookup_in_dir(parent_inode, leaf);
     if (kExisting.ok()) {
@@ -223,7 +235,10 @@ base::Result<FsNode> Ext2::make_dir(std::string_view path) {
     }
 
     Inode fresh{};
-    fresh.i_mode        = static_cast<std::uint16_t>(kFsDirMode);
+    fresh.i_mode =
+        static_cast<std::uint16_t>(0040000U | (mode & 07777U) | (parent_inode.i_mode & 02000U));
+    set_owner(fresh, credentials.uid,
+              (parent_inode.i_mode & 02000U) != 0 ? inode_gid(parent_inode) : credentials.gid);
     fresh.i_size        = kVolumeBlockBytes;
     fresh.i_links_count = 2;
     fresh.i_atime       = now_stamp();
@@ -340,7 +355,7 @@ base::Result<void> Ext2::unlink_locked(std::string_view path) {
     if (!kParentRead.ok()) {
         return kParentRead.error();
     }
-    const Inode&                      parent_inode = kParentRead.value();
+    Inode                             parent_inode = kParentRead.value();
     const base::Result<unsigned long> kIno         = lookup_in_dir(parent_inode, leaf);
     if (!kIno.ok()) {
         return kIno.error();
@@ -350,6 +365,14 @@ base::Result<void> Ext2::unlink_locked(std::string_view path) {
         return kVictimRead.error();
     }
     const Inode& victim_inode = kVictimRead.value();
+    const auto   credentials  = proc::CurrentCredentials();
+    if (!inode_allows(parent_inode, credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    if (!MayRemove(parent_inode.i_mode, inode_uid(parent_inode), inode_uid(victim_inode),
+                   credentials)) {
+        return base::KernelError::kOperationNotPermitted;
+    }
 
     if (IsDirectoryMode(victim_inode.i_mode)) {
         const base::Result<bool> kEmpty = directory_is_empty(victim_inode);
@@ -362,6 +385,11 @@ base::Result<void> Ext2::unlink_locked(std::string_view path) {
     }
 
     if (!remove_dir_entry(parent_inode, leaf)) {
+        return base::KernelError::kIOError;
+    }
+    parent_inode.i_mtime = now_stamp();
+    parent_inode.i_ctime = parent_inode.i_mtime;
+    if (!write_inode(kParentNode.value().ino, parent_inode)) {
         return base::KernelError::kIOError;
     }
 
@@ -399,6 +427,11 @@ base::Result<Ext2::RenameEnds> Ext2::resolve_rename_ends(std::string_view old_pa
     if (!kOldInode.ok() || !kNewInode.ok()) {
         return base::KernelError::kIOError;
     }
+    const auto credentials = proc::CurrentCredentials();
+    if (!inode_allows(kOldInode.value(), credentials, 3) ||
+        !inode_allows(kNewInode.value(), credentials, 3)) {
+        return base::KernelError::kPermissionDenied;
+    }
     return RenameEnds{
         .old_parent = kOldParent.value(),
         .new_parent = kNewParent.value(),
@@ -423,7 +456,20 @@ base::Result<void> Ext2::swap_names(RenameEnds& ends, const RenamePlan& plan) {
     if (!kCurrentOld.ok() || !remove_dir_entry(kCurrentOld.value(), plan.old_leaf)) {
         return base::KernelError::kIOError;
     }
+    if (!touch_directory(ends.old_parent.ino) || !touch_directory(ends.new_parent.ino)) {
+        return base::KernelError::kIOError;
+    }
     return {};
+}
+
+bool Ext2::touch_directory(unsigned long ino) {
+    auto inode = read_inode(ino);
+    if (!inode.ok()) {
+        return false;
+    }
+    inode.value().i_mtime = now_stamp();
+    inode.value().i_ctime = inode.value().i_mtime;
+    return write_inode(ino, inode.value());
 }
 
 base::Result<void> Ext2::rename(std::string_view source, std::string_view target) {
@@ -435,7 +481,8 @@ base::Result<void> Ext2::rename(std::string_view source, std::string_view target
     std::string_view       new_leaf;
     static_cast<void>(base::SplitLeaf(source, old_parent, old_leaf));
     static_cast<void>(base::SplitLeaf(target, new_parent, new_leaf));
-    if (old_leaf.empty() || new_leaf.empty() || new_leaf == "." || new_leaf == "..") {
+    if (old_leaf.empty() || old_leaf == "." || old_leaf == ".." || new_leaf.empty() ||
+        new_leaf == "." || new_leaf == "..") {
         return base::KernelError::kInvalidArgument;
     }
     auto ends = resolve_rename_ends(old_parent, new_parent);
@@ -450,8 +497,36 @@ base::Result<void> Ext2::rename(std::string_view source, std::string_view target
     if (!kSourceInode.ok()) {
         return kSourceInode.error();
     }
-    if (!IsRegularMode(kSourceInode.value().i_mode)) {
-        return base::KernelError::kNotSupported;
+    const auto credentials = proc::CurrentCredentials();
+    if (!MayRemove(ends.value().old_dir.i_mode, inode_uid(ends.value().old_dir),
+                   inode_uid(kSourceInode.value()), credentials)) {
+        return base::KernelError::kOperationNotPermitted;
+    }
+    const bool directory = IsDirectoryMode(kSourceInode.value().i_mode);
+    if (directory) {
+        // Walk the destination's actual ancestry, rather than comparing
+        // strings: symlinks and dot components must not permit cycles.
+        unsigned long ancestor = ends.value().new_parent.ino;
+        for (unsigned long steps = 0;; ++steps) {
+            if (ancestor == kSource.value()) {
+                return base::KernelError::kInvalidArgument;
+            }
+            if (ancestor == kRootInode) {
+                break;
+            }
+            if (steps >= sb_.s_inodes_count) {
+                return base::KernelError::kIOError;
+            }
+            const auto parent = read_inode(ancestor);
+            if (!parent.ok()) {
+                return parent.error();
+            }
+            const auto up = lookup_in_dir(parent.value(), "..");
+            if (!up.ok()) {
+                return up.error();
+            }
+            ancestor = up.value();
+        }
     }
     const auto kTarget   = lookup_in_dir(ends.value().new_dir, new_leaf);
     bool       replacing = false;
@@ -463,8 +538,23 @@ base::Result<void> Ext2::rename(std::string_view source, std::string_view target
         if (!kTargetInode.ok()) {
             return kTargetInode.error();
         }
-        if (IsDirectoryMode(kTargetInode.value().i_mode)) {
-            return base::KernelError::kIsADirectory;
+        if (!MayRemove(ends.value().new_dir.i_mode, inode_uid(ends.value().new_dir),
+                       inode_uid(kTargetInode.value()), credentials)) {
+            return base::KernelError::kOperationNotPermitted;
+        }
+        const bool target_directory = IsDirectoryMode(kTargetInode.value().i_mode);
+        if (directory != target_directory) {
+            return target_directory ? base::KernelError::kIsADirectory
+                                    : base::KernelError::kNotADirectory;
+        }
+        if (directory) {
+            const auto empty = directory_is_empty(kTargetInode.value());
+            if (!empty.ok()) {
+                return empty.error();
+            }
+            if (!empty.value()) {
+                return base::KernelError::kDirectoryNotEmpty;
+            }
         }
         replacing = true;
     } else if (kTarget.error() != base::KernelError::kNotFound) {
@@ -481,11 +571,45 @@ base::Result<void> Ext2::rename(std::string_view source, std::string_view target
     if (!kSwapped.ok()) {
         return kSwapped.error();
     }
-    if (kPlan.replacing) {
-        const auto kDropped = drop_file_link(kPlan.target_ino);
-        if (!kDropped.ok()) {
-            return kDropped.error();
+    if (directory) {
+        if (kPlan.replacing) {
+            const auto target_inode = read_inode(kPlan.target_ino);
+            const auto parent_inode = read_inode(ends.value().new_parent.ino);
+            if (!target_inode.ok() || !parent_inode.ok()) {
+                return base::KernelError::kIOError;
+            }
+            const auto retired =
+                retire_empty_directory(kPlan.target_ino, target_inode.value(),
+                                       ends.value().new_parent.ino, parent_inode.value());
+            if (!retired.ok()) {
+                return retired.error();
+            }
         }
+        if (ends.value().old_parent.ino != ends.value().new_parent.ino) {
+            auto old_dir = read_inode(ends.value().old_parent.ino);
+            auto new_dir = read_inode(ends.value().new_parent.ino);
+            if (!old_dir.ok() || !new_dir.ok() || old_dir.value().i_links_count == 0 ||
+                new_dir.value().i_links_count == 65535) {
+                return base::KernelError::kIOError;
+            }
+            --old_dir.value().i_links_count;
+            ++new_dir.value().i_links_count;
+            if (!write_inode(ends.value().old_parent.ino, old_dir.value()) ||
+                !write_inode(ends.value().new_parent.ino, new_dir.value()) ||
+                !replace_dir_entry_ino(kSourceInode.value(), "..", ends.value().new_parent.ino)) {
+                return base::KernelError::kIOError;
+            }
+        }
+    } else if (kPlan.replacing) {
+        const auto dropped = drop_file_link(kPlan.target_ino);
+        if (!dropped.ok()) {
+            return dropped.error();
+        }
+    }
+    auto changed    = kSourceInode.value();
+    changed.i_ctime = now_stamp();
+    if (!write_inode(kSource.value(), changed)) {
+        return base::KernelError::kIOError;
     }
     return mutation.commit() ? base::Result<void>{} : base::KernelError::kIOError;
 }
@@ -495,6 +619,13 @@ base::Result<void> Ext2::chmod(FsNode node, unsigned int mode) {
     auto                   inode = read_inode(node.ino);
     if (!inode.ok()) {
         return inode.error();
+    }
+    const auto credentials = proc::CurrentCredentials();
+    if (credentials.uid != 0 && credentials.uid != inode_uid(inode.value())) {
+        return base::KernelError::kOperationNotPermitted;
+    }
+    if (credentials.uid != 0 && !credentials.in_group(inode_gid(inode.value()))) {
+        mode &= ~02000U;
     }
     base::bit::BitMask<std::uint16_t> mode_word{inode.value().i_mode};
     mode_word.deposit(kModePermissionSegment, static_cast<std::uint16_t>(mode));
@@ -525,8 +656,47 @@ base::Result<unsigned long> Ext2::append(FsNode node, unsigned long& offset, con
     return kPut;
 }
 
-base::Result<void> Ext2::truncate(FsNode node) {
+bool Ext2::prune_blocks(std::uint32_t& block, unsigned depth, unsigned long first,
+                        unsigned long keep, Inode& inode) {
+    if (block == 0) {
+        return true;
+    }
+    unsigned long span = 1;
+    for (unsigned n = 0; n < depth; ++n) {
+        span *= kBlockWords;
+    }
+    if (first + span <= keep) {
+        return true;
+    }
+    if (depth != 0) {
+        std::uint32_t words[kBlockWords]{};
+        if (!read_block(block, words)) {
+            return false;
+        }
+        bool empty = true;
+        for (unsigned n = 0; n < kBlockWords; ++n) {
+            if (!prune_blocks(words[n], depth - 1, first + n * (span / kBlockWords), keep, inode)) {
+                return false;
+            }
+            empty = empty && words[n] == 0;
+        }
+        if (!empty) {
+            return patch_storage(driver::Lba{.value = block * kBlockSectors}, 0, sizeof(words),
+                                 words);
+        }
+    }
+    if (inode.i_blocks < kBlockSectors) {
+        return false;
+    }
+    free_block(block);
+    block = 0;
+    inode.i_blocks -= kBlockSectors;
+    return true;
+}
+
+base::Result<void> Ext2::truncate(FsNode node, unsigned long length) {
     const proc::MutexGuard kGate(write_gate_);
+    Mutation               mutation(*this);
     if (!mounted_) {
         return base::KernelError::kIOError;
     }
@@ -538,16 +708,47 @@ base::Result<void> Ext2::truncate(FsNode node) {
         return kRead.error();
     }
     Inode emptied = kRead.value();
-    free_data_blocks(emptied);
-    base::SetBytes(emptied.i_block, 0, sizeof(emptied.i_block));
-    emptied.i_size   = 0;
-    emptied.i_blocks = 0;
+    if (length > 0xFFFFFFFFUL) {
+        return base::KernelError::kInvalidArgument;
+    }
+    if (length < emptied.i_size) {
+        const unsigned long keep = (length + kVolumeBlockBytes - 1) / kVolumeBlockBytes;
+        for (unsigned slot = 0; slot < 12; ++slot) {
+            if (!prune_blocks(emptied.i_block[slot], 0, slot, keep, emptied)) {
+                return base::KernelError::kIOError;
+            }
+        }
+        unsigned long first = 12;
+        unsigned long span  = kBlockWords;
+        for (unsigned depth = 1; depth <= 3; ++depth) {
+            if (!prune_blocks(emptied.i_block[11 + depth], depth, first, keep, emptied)) {
+                return base::KernelError::kIOError;
+            }
+            first += span;
+            span *= kBlockWords;
+        }
+        if (length % kVolumeBlockBytes != 0) {
+            const auto disk = resolve_data_block(emptied, length / kVolumeBlockBytes);
+            if (!disk.ok()) {
+                return disk.error();
+            }
+            if (disk.value() != 0) {
+                const unsigned char zero[kVolumeBlockBytes]{};
+                const auto          shift = length % kVolumeBlockBytes;
+                if (!patch_storage(driver::Lba{.value = disk.value() * kBlockSectors}, shift,
+                                   kVolumeBlockBytes - shift, zero)) {
+                    return base::KernelError::kIOError;
+                }
+            }
+        }
+    }
+    emptied.i_size   = static_cast<std::uint32_t>(length);
     emptied.i_mtime  = now_stamp();
     emptied.i_ctime  = emptied.i_mtime;
     if (!write_inode(node.ino, emptied)) {
         return base::KernelError::kIOError;
     }
-    return {};
+    return mutation.commit() ? base::Result<void>{} : base::KernelError::kIOError;
 }
 
 base::Result<unsigned long> Ext2::write_locked(FsNode node, unsigned long offset,
@@ -648,6 +849,14 @@ bool Ext2::adjust_used_dirs(unsigned long group, long delta) {
 }
 
 base::Result<unsigned long> Ext2::alloc_block() {
+    if (mutation_ == nullptr) {
+        Mutation   mutation(*this);
+        const auto kAllocated = alloc_block();
+        if (!kAllocated.ok()) {
+            return kAllocated.error();
+        }
+        return mutation.commit() ? kAllocated : base::KernelError::kIOError;
+    }
     for (unsigned long group = 0; group < group_count_; ++group) {
         if (groups_[group].bg_free_blocks_count == 0) {
             continue;
@@ -657,7 +866,9 @@ base::Result<unsigned long> Ext2::alloc_block() {
             return base::KernelError::kIOError;
         }
         base::bit::Bitmap bits;
-        bits.adopt(words, kBitsPerBitmapBlock);
+        const unsigned long kGroupStart = sb_.s_first_data_block + group * sb_.s_blocks_per_group;
+        bits.adopt(words, std::min<unsigned long>(sb_.s_blocks_per_group,
+                                                  sb_.s_blocks_count - kGroupStart));
         const unsigned long kBit = bits.find_clear_run(1);
         if (kBit == base::bit::kInvalidIndex || kBit >= sb_.s_blocks_per_group) {
             continue;
@@ -675,7 +886,19 @@ base::Result<unsigned long> Ext2::alloc_block() {
 }
 
 base::Result<unsigned long> Ext2::alloc_inode(bool directory) {
+    if (mutation_ == nullptr) {
+        Mutation   mutation(*this);
+        const auto kAllocated = alloc_inode(directory);
+        if (!kAllocated.ok()) {
+            return kAllocated.error();
+        }
+        return mutation.commit() ? kAllocated : base::KernelError::kIOError;
+    }
     for (unsigned long group = 0; group < group_count_; ++group) {
+        const unsigned long kFirst = group * sb_.s_inodes_per_group + 1;
+        if (kFirst > sb_.s_inodes_count) {
+            break;
+        }
         if (groups_[group].bg_free_inodes_count == 0) {
             continue;
         }
@@ -684,7 +907,12 @@ base::Result<unsigned long> Ext2::alloc_inode(bool directory) {
             return base::KernelError::kIOError;
         }
         base::bit::Bitmap bits;
-        bits.adopt(words, sb_.s_inodes_per_group);
+        const unsigned long kCount =
+            std::min<unsigned long>(sb_.s_inodes_per_group, sb_.s_inodes_count - kFirst + 1);
+        bits.adopt(words, kCount);
+        for (unsigned long bit = 0; bit < kCount && kFirst + bit < sb_.s_first_ino; ++bit) {
+            bits.set(bit);
+        }
         const unsigned long kBit = bits.find_clear_run(1);
         if (kBit == base::bit::kInvalidIndex || kBit >= sb_.s_inodes_per_group) {
             continue;
@@ -705,6 +933,12 @@ base::Result<unsigned long> Ext2::alloc_inode(bool directory) {
 }
 
 void Ext2::free_block(unsigned long block) {
+    if (block < sb_.s_first_data_block || block >= sb_.s_blocks_count) {
+        if (mutation_ != nullptr) {
+            mutation_->fail();
+        }
+        return;
+    }
     const unsigned long kPast               = block - sb_.s_first_data_block;
     const unsigned long kGroup              = kPast / sb_.s_blocks_per_group;
     const unsigned long kBit                = kPast % sb_.s_blocks_per_group;
@@ -723,6 +957,12 @@ void Ext2::free_block(unsigned long block) {
 }
 
 void Ext2::free_inode(unsigned long ino) {
+    if (ino < sb_.s_first_ino || ino > sb_.s_inodes_count) {
+        if (mutation_ != nullptr) {
+            mutation_->fail();
+        }
+        return;
+    }
     const unsigned long kGroup = GroupOf(static_cast<std::uint32_t>(ino), sb_.s_inodes_per_group);
     const unsigned long kBit =
         IndexOfInode(static_cast<std::uint32_t>(ino), sb_.s_inodes_per_group);
@@ -970,6 +1210,8 @@ bool Ext2::entry_is_sound(const DirEntry& entry, unsigned long cursor) {
 
 bool Ext2::add_dir_entry(Inode& parent_dir, unsigned long parent_ino, unsigned long child_ino,
                          std::string_view name) {
+    parent_dir.i_mtime        = now_stamp();
+    parent_dir.i_ctime        = parent_dir.i_mtime;
     const unsigned long kNeed = DirEntryLength(name.size());
     const unsigned long kSpan = base::math::Ceil(parent_dir.i_size, kVolumeBlockBytes);
     std::uint32_t       block[kBlockWords];
@@ -999,10 +1241,10 @@ bool Ext2::add_dir_entry(Inode& parent_dir, unsigned long parent_ino, unsigned l
                 .name       = name,
             };
             if (entry.inode == 0 && entry.rec_len >= kNeed) {
-                return fill_dead_slot(kHere);
+                return fill_dead_slot(kHere) && write_inode(parent_ino, parent_dir);
             }
             if (entry.inode != 0 && kRoom >= kNeed) {
-                return shrink_live_entry(kHere);
+                return shrink_live_entry(kHere) && write_inode(parent_ino, parent_dir);
             }
             cursor += entry.rec_len;
         }

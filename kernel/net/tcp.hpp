@@ -27,13 +27,13 @@
  */
 
 #pragma once
-
 #include <stddef.h>
 #include <stdint.h>
 
 #include "cinux/container/ring_queue.hpp"
 #include "cinux/result.hpp"
 #include "cinux/spin_mutex.hpp"
+#include "kernel/fs/poll_state.hpp"
 #include "kernel/net/ipv4.hpp"
 #include "kernel/net/net_config.hpp"
 #include "kernel/net/net_layout.hpp"
@@ -320,6 +320,10 @@ public:
      * @since         0.7.0
      * @ingroup       kernel_net
      */
+    /// Readiness and notification generations, captured under the TCP gate.
+    [[nodiscard]] fs::PollState poll_connection(const TcpTicket& ticket, unsigned events) const;
+    /// Listener readiness advances for every newly accepted handshake.
+    [[nodiscard]] fs::PollState poll_listener(const TcpListenTicket& ticket, unsigned events) const;
     [[nodiscard]] bool concluded(const TcpTicket& ticket) const;
 
     /**
@@ -449,6 +453,7 @@ private:
         TcpEvents     events                         = {};
         TcpTicket     accepted[kTcpAcceptQueueSeats] = {};
         unsigned long accepted_count                 = 0;
+        unsigned long long accept_sequence                = 0;
     };
 
     /**
@@ -469,6 +474,7 @@ private:
      * @ingroup kernel_net
      */
     struct Connection {
+        unsigned long long input_sequence = 0, output_sequence = 0, close_sequence = 0;
         unsigned long      stamp            = 0;
         /// When the oldest unacknowledged byte left, in monotonic
         /// nanoseconds; zero while nothing is in flight.

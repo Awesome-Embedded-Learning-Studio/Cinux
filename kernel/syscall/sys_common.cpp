@@ -53,6 +53,12 @@ int ErrnoFrom(base::KernelError error) {
         return kEpipe;
     case base::KernelError::kNotExecutable:
         return kEnoexec;
+    case base::KernelError::kPermissionDenied:
+        return kEacces;
+    case base::KernelError::kOperationNotPermitted:
+        return kEperm;
+    case base::KernelError::kSymlinkLoop:
+        return kEloop;
     default:
         return kEinval;
     }

@@ -13,5 +13,7 @@
 namespace cinux::arch::smp {
 inline constexpr unsigned int  kTimerVector        = 0x30;
 inline constexpr unsigned int  kRescheduleVector   = 0xE0;
+/// The inter-processor interrupt that makes a processor drop its stale translations.
+inline constexpr unsigned int  kTlbFlushVector     = 0xE1;
 inline constexpr unsigned long kTrampolinePhysical = 0x8000;
 }

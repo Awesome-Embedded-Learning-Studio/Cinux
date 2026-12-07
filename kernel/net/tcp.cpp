@@ -281,9 +281,26 @@ void TcpModule::handle(const unsigned char* bytes, size_t length, const Ipv4View
             answer_unclaimed(header, view, kSegmentLength);
         } else if (connection != nullptr) {
             const uint32_t kUnaBefore = connection->snd_una;
+            const auto     received_before = connection->rcv_nxt;
+            const auto     state_before    = connection->state;
+            const auto     writable        = [](const Connection& c) {
+                return (c.state == TcpState::kEstablished || c.state == TcpState::kCloseWait) &&
+                       c.snd_nxt - c.snd_una <
+                           std::min(static_cast<uint32_t>(kTcpSendWindowBytes), c.snd_window);
+            };
+            const bool writable_before = writable(*connection);
             absorb_segment(*connection, view, bytes + view.header_bytes, kPayloadBytes,
                            kSegmentLength, fire);
             if (connection->used) {
+                if (connection->rcv_nxt != received_before) {
+                    ++connection->input_sequence;
+                }
+                if (!writable_before && writable(*connection)) {
+                    ++connection->output_sequence;
+                }
+                if (connection->state != state_before && past_fin(connection->state)) {
+                    ++connection->close_sequence;
+                }
                 after_ack_movement(*connection, seq_before(kUnaBefore, connection->snd_una),
                                    service_now_ns_);
             }
@@ -442,6 +459,7 @@ void TcpModule::absorb_segment(TcpModule::Connection& connection, const TcpView&
                 .stamp = connection.stamp,
             };
             ++seat->accepted_count;
+            ++seat->accept_sequence;
         }
         break;
 
@@ -683,6 +701,42 @@ base::Result<size_t, base::KernelError> TcpModule::receive(const TcpTicket& tick
         transmit_segment(*connection, kTcpFlagAck, nullptr, 0, connection->snd_nxt);
     }
     return taken;
+}
+
+fs::PollState TcpModule::poll_connection(const TcpTicket& ticket, unsigned events) const {
+    const auto  guard = gate_.guard();
+    const auto* c     = live_connection(ticket);
+    if (c == nullptr) {
+        return {.ready = static_cast<unsigned short>((events & 5U) | 16U), .closure = 1};
+    }
+    unsigned short ready = 0;
+    if (c->inbox.count() != 0 || past_fin(c->state)) {
+        ready |= events & 1U;
+    }
+    if (past_fin(c->state)) {
+        ready |= events & 0x2000U;
+    }
+    if ((c->state == TcpState::kEstablished || c->state == TcpState::kCloseWait) &&
+        c->snd_nxt - c->snd_una <
+            std::min(static_cast<uint32_t>(kTcpSendWindowBytes), c->snd_window)) {
+        ready |= events & 4U;
+    }
+    return {.ready   = ready,
+            .input   = c->input_sequence,
+            .output  = c->output_sequence,
+            .closure = c->close_sequence};
+}
+fs::PollState TcpModule::poll_listener(const TcpListenTicket& ticket, unsigned events) const {
+    const auto guard = gate_.guard();
+    if (ticket.slot >= kTcpListenSeats) {
+        return {.ready = 16, .closure = 1};
+    }
+    const auto& seat = listens_[ticket.slot];
+    if (!seat.used || seat.stamp != ticket.stamp) {
+        return {.ready = 16, .closure = 1};
+    }
+    return {.ready = static_cast<unsigned short>(seat.accepted_count != 0 ? events & 1U : 0U),
+            .input = seat.accept_sequence};
 }
 
 bool TcpModule::concluded(const TcpTicket& ticket) const {

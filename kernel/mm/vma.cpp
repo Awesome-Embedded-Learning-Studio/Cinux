@@ -361,16 +361,25 @@ base::Result<void> VmaStore::unregister_range_locked(unsigned long start, unsign
     return base::Result<void>{};
 }
 
-base::Result<void> VmaStore::protect(unsigned long start, unsigned long end, VmaProtection terms) {
+base::Result<void> VmaStore::protect(unsigned long start, unsigned long end, VmaProtection terms,
+                                     unsigned long* protected_end) {
     const arch::IrqGuard kIrq;
     const auto           kGate = gate_.guard();
-    return protect_locked(start, end, terms);
+    return protect_locked(start, end, terms, protected_end);
 }
 
 base::Result<void> VmaStore::protect_locked(unsigned long start, unsigned long end,
-                                            VmaProtection terms) {
-    if (start >= end || !span_known_locked(start, end)) {
+                                            VmaProtection terms, unsigned long* protected_end) {
+    if (protected_end != nullptr) {
+        *protected_end = start;
+    }
+    if (start >= end) {
         return base::KernelError::kInvalidArgument;
+    }
+    const unsigned long kRequestedEnd = end;
+    end                               = covered_end_locked(start, end);
+    if (end == start) {
+        return base::KernelError::kOutOfMemory;
     }
     RegionBatch batch;
     VmaRegion   cut{};
@@ -405,10 +414,13 @@ base::Result<void> VmaStore::protect_locked(unsigned long start, unsigned long e
     while (VmaRegion* region = batch.regions.pop_head()) {
         regions_.push_back(*region);
     }
-    return base::Result<void>{};
+    if (protected_end != nullptr) {
+        *protected_end = end;
+    }
+    return end == kRequestedEnd ? base::Result<void>{} : base::KernelError::kOutOfMemory;
 }
 
-bool VmaStore::span_known_locked(unsigned long start, unsigned long end) const {
+unsigned long VmaStore::covered_end_locked(unsigned long start, unsigned long end) const {
     unsigned long spot = start;
     while (spot < end) {
         unsigned long reach = spot;
@@ -422,11 +434,11 @@ bool VmaStore::span_known_locked(unsigned long start, unsigned long end) const {
             }
         }
         if (reach <= spot) {
-            return false;
+            return spot;
         }
         spot = reach;
     }
-    return true;
+    return end;
 }
 
 unsigned long VmaStore::max_end() const {

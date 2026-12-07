@@ -14,14 +14,13 @@
 #include "cinux/ptr.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
-#include "kernel/arch/random.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/arch/page_entry.hpp"
+#include "kernel/arch/random.hpp"
 #include "kernel/arch/user_entry.hpp"
-
 #include "kernel/fs/file_table.hpp"
-#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/loader/elf_layout.hpp"
 #include "kernel/loader/exec_arguments.hpp"
@@ -31,6 +30,7 @@
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/pmm.hpp"
 #include "kernel/mm/vma.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/signals.hpp"
 #include "kernel/proc/sync.hpp"
@@ -237,12 +237,12 @@ long long HandleExecve(const SyscallFrame& frame) {
     }
     const base::Result<fs::FsView> kView = fs::kernel_vfs().resolve(path);
     if (!kView.ok()) {
-        return -kEnoent;
+        return -ErrnoFrom(kView.error());
     }
     const base::Result<fs::FsNode> kNode =
         kView.value().ops->lookup(kView.value().self, kView.value().rest);
     if (!kNode.ok()) {
-        return -kEnoent;
+        return -ErrnoFrom(kNode.error());
     }
     fs::FsStat                 probed{};
     unsigned long              program_size = 0;
@@ -251,6 +251,10 @@ long long HandleExecve(const SyscallFrame& frame) {
         !kView.value().ops->stat(kView.value().self, kNode.value(), probed).ok() ||
         !fs::ReadFilePrefix(kView.value(), 64_KiB, program, program_size).ok()) {
         return -kEio;
+    }
+    if (kNode.value().type != fs::InodeType::kFile ||
+        !fs::Allows(probed.mode, probed.uid, probed.gid, proc::CurrentCredentials(), 1)) {
+        return -kEacces;
     }
     proc::Task* const              kSelf = CurrentTask();
     base::Shared<mm::AddressSpace> fresh(new mm::AddressSpace{});
@@ -330,8 +334,10 @@ long long HandleExecve(const SyscallFrame& frame) {
         return kMapped;
     }
     kSelf->signals->reset();
+    kSelf->signal_stack      = {};
     kSelf->keep_capabilities = false;
     kSelf->clear_child_tid   = 0;
+    kSelf->robust_list       = 0;
     kSelf->files->close_on_exec();
     // A program that re-execs itself through /proc/self/exe must be
     // recorded under the file that path really names: the node is a

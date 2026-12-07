@@ -61,6 +61,7 @@ inline constexpr unsigned long long kSignalDefault = 0;
 inline constexpr unsigned long long kSignalIgnore = 1;
 
 /// sa_flags: handler receives siginfo and ucontext arguments.
+inline constexpr unsigned long long kSaOnstack = 0x08000000; ///< Use sigaltstack when available.
 inline constexpr unsigned long long kSaSiginfo = 0x00000004;
 
 /// sa_flags: interrupted syscalls restart where they left off.

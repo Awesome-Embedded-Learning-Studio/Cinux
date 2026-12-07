@@ -109,18 +109,12 @@ void ReleaseFrame(unsigned long long frame);
  *
  * @param[in]     root    The child space's page-table root.
  * @param[in]     virtual_address   The cloned page.
- * @param[in]     parent_was_shared   Whether the parent leaf had
- *              already lost its write permission before this clone.
- * @return        true when a present 4 KiB mapping was marked.
- * @note          Every port counts shares its own way: one that counts
- *          marks retains on both hooks, one that counts address spaces
- *          retains only on the transitions that add a space. The flag
- *          tells the child hook which world it stands in.
+ * @return        true when the child mapping acquired its frame reference
+ *                and was marked read-only.
  * @since         0.3.0
  * @ingroup       kernel_mm
  */
-[[nodiscard]] bool MarkChildShared(unsigned long root, unsigned long virtual_address,
-                                   bool parent_was_shared);
+[[nodiscard]] bool MarkChildShared(unsigned long root, unsigned long virtual_address);
 
 /**
  * @brief         Clone a parent's user half into an existing space.
@@ -147,7 +141,8 @@ void ReleaseFrame(unsigned long long frame);
  * @since         0.3.0
  * @ingroup       kernel_mm
  */
-void RetainFrame(unsigned long long frame);
+/// Returns false without acquiring a reference if the counter is full.
+[[nodiscard]] bool RetainFrame(unsigned long long frame);
 
 /**
  * @brief         Reports the recorded owners, 0 when the frame is exclusive.

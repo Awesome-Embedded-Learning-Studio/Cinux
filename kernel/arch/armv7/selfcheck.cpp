@@ -159,7 +159,10 @@ bool RunCowSelfCheck() {
     if (kFrame.raw == 0) {
         return false;
     }
-    cinux::mm::cow::RetainFrame(kFrame.raw);
+    if (!cinux::mm::cow::RetainFrame(kFrame.raw)) {
+        cinux::mm::Pmm::self().free_page(kFrame);
+        return false;
+    }
     cinux::mm::cow::ReleaseFrame(kFrame.raw);
     if (cinux::mm::Pmm::self().free_page_count() != kBefore - 1) {
         return false;  // the first release must not return the frame

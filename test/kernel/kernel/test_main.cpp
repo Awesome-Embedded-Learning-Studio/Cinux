@@ -30,6 +30,7 @@
 #    include "kernel/syscall/uaccess.hpp"
 #endif
 #if defined(KTEST_STAGE_PROC) || defined(KTEST_STAGE_BLOCK)
+#    include "kernel/proc/lockdep.hpp"
 #    include "kernel/proc/sched_class.hpp"
 #    include "kernel/proc/scheduler.hpp"
 #    include "kernel/proc/task.hpp"
@@ -103,6 +104,15 @@ void Main(const cinux::boot::BootInfo& info) {
 #endif
 #if defined(KTEST_STAGE_IRQ) || defined(KTEST_STAGE_KEYBOARD) || defined(KTEST_STAGE_PROC)
     asm volatile("sti" : : : "memory");
+#endif
+#if defined(KTEST_STAGE_PROC) || defined(KTEST_STAGE_BLOCK)
+    cinux::proc::InstallLockdepSink(+[](const char* label, unsigned long long address) {
+        if (label != nullptr) {
+            cinux::print::Println("[lockdep] held: %s", label);
+        } else {
+            cinux::print::Println("[lockdep] held: lock@%llx", address);
+        }
+    });
 #endif
     cinux::test::RunKernelTests();
     cinux::arch::Halt();

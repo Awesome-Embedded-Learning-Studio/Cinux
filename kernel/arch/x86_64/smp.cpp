@@ -20,14 +20,15 @@
 #include "kernel/arch/x86_64/page.hpp"
 #include "kernel/arch/x86_64/per_cpu.hpp"
 #include "kernel/arch/x86_64/per_cpu_config.hpp"
-#include "kernel/arch/x86_64/smp_config.hpp"
-#include "kernel/arch/x86_64/tss.hpp"
-#include "kernel/arch/x86_64/usermode.hpp"
-#include "kernel/arch/x86_64/vector_config.hpp"
 #include "kernel/arch/x86_64/platform/acpi/acpi.hpp"
 #include "kernel/arch/x86_64/platform/acpi/madt.hpp"
 #include "kernel/arch/x86_64/platform/apic/local_apic.hpp"
 #include "kernel/arch/x86_64/platform/pit/pit.hpp"
+#include "kernel/arch/x86_64/smp_config.hpp"
+#include "kernel/arch/x86_64/space_control.hpp"
+#include "kernel/arch/x86_64/tss.hpp"
+#include "kernel/arch/x86_64/usermode.hpp"
+#include "kernel/arch/x86_64/vector_config.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/page_walk.hpp"
 #include "kernel/mm/pmm.hpp"
@@ -68,6 +69,12 @@ uint32_t                  g_timer_count = 0;
 bool                      g_started     = false;
 std::atomic<bool>         g_dispatch{false};
 unsigned char             g_trampoline_image[page::kSize]{};
+/// The translation flush ladder: a processor that asks for a flush takes
+/// the next generation, and each processor publishes the generation it
+/// last acted on. Two processors asking at once both wait for their own
+/// generation, and one flush on a third processor answers both.
+std::atomic<unsigned long> g_tlb_generation{0};
+std::atomic<unsigned long> g_tlb_flushed[per_cpu::kMaxCpus]{};
 
 struct TemporaryRootPolicy {
     struct State {
@@ -166,6 +173,10 @@ extern "C" [[noreturn]] void ApMain(unsigned int cpu) {
 }
 
 bool BootSecondaryCpus() {
+    // The flush seat is installed before the first check so a world that
+    // boots its processors late, the kernel test images among them,
+    // gets the real translation flush from this call on.
+    space::InstallRemoteFlush(&FlushRemoteTlbs);
     if (g_started) {
         return true;
     }
@@ -252,6 +263,48 @@ void NotifyRunnable() {
 void EnableSecondaryDispatch() {
     g_dispatch.store(true, std::memory_order_release);
     NotifyRunnable();
+}
+
+void HandleTlbFlushInterrupt() {
+    const unsigned long kSeen = g_tlb_generation.load(std::memory_order_acquire);
+    // Reloading the root drops every non-global translation this
+    // processor held, whatever address space it is running. A processor
+    // in a different address space loses nothing it still needed: a
+    // root switch already flushed it.
+    cinux::arch::ReloadCr3();
+    per_cpu::PerCpu::self().tlb_flush_interrupts.fetch_add(1, std::memory_order_relaxed);
+    g_tlb_flushed[per_cpu::PerCpu::self().cpu_id].store(kSeen, std::memory_order_release);
+}
+
+void FlushRemoteTlbs() {
+    // The acknowledgment excludes this CPU, so the waiter must stay here
+    // even though it enables interrupts to receive concurrent requests.
+    const proc::PreemptGuard kPreempt;
+    const unsigned int       kOnline = OnlineCpuCount();
+    const unsigned int       kSelf   = per_cpu::PerCpu::self().cpu_id;
+    if (kOnline < 2 || kSelf >= kOnline) {
+        return;
+    }
+    const unsigned long kWanted = g_tlb_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    // The entry rewrites that prompted this flush reach every processor
+    // before the interrupt that makes them look again.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    constexpr auto kOthers = base::bit::MaskBit<uint32_t>(18) | base::bit::MaskBit<uint32_t>(19);
+    driver::LocalApic::self().send(0, kTlbFlushVector | kOthers.raw);
+    // Interrupts stay deliverable while this processor waits: a processor
+    // it is waiting on may be asking this one for the same acknowledgment,
+    // and two processors each waiting with interrupts masked would never
+    // see the other's request.
+    const auto kFlags = cinux::arch::SaveAndEnableIrq();
+    for (unsigned int cpu = 0; cpu < kOnline; ++cpu) {
+        if (cpu == kSelf) {
+            continue;
+        }
+        while (g_tlb_flushed[cpu].load(std::memory_order_acquire) < kWanted) {
+            CpuRelax();
+        }
+    }
+    cinux::arch::RestoreIrq(kFlags);
 }
 
 const CpuMechanisms& Mechanisms(unsigned int cpu) {

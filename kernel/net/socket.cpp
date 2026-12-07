@@ -240,6 +240,19 @@ unsigned short Socket::poll_events(unsigned int events) const {
     return static_cast<unsigned short>((events & kWrite) | (holds_input() ? events & kRead : 0));
 }
 
+fs::PollState Socket::poll_state(unsigned int events) const {
+    for (;;) {
+        const auto input = input_sequence_.load(std::memory_order_acquire);
+        const auto ready = poll_events(events);
+        // Receive publication and readiness use different locks. Retry
+        // if an arrival crossed the sample instead of acknowledging an
+        // old generation alongside the newly readable queue.
+        if (input == input_sequence_.load(std::memory_order_acquire)) {
+            return {.ready = ready, .input = input};
+        }
+    }
+}
+
 UdpSocket::UdpSocket(UdpModule& module) : Socket(kSockDgram), module_(module) {}
 
 UdpSocket::~UdpSocket() {
@@ -361,6 +374,8 @@ void UdpSocket::take(void* context, const UdpDelivery& delivery) {
     base::CopyBytes(room.bytes, delivery.bytes, room.length);
     if (!kSelf->waiting_.push(room)) {
         ++kSelf->dropped_;
+    } else {
+        kSelf->notify_input();
     }
 }
 
@@ -459,7 +474,9 @@ void RawSocket::take(void* context, const unsigned char* bytes, size_t length,
     entry.from.datagram_bytes = length;
     entry.length       = length;
     base::CopyBytes(entry.bytes, bytes, length);
-    static_cast<void>(self.waiting_.push(entry));
+    if (self.waiting_.push(entry)) {
+        self.notify_input();
+    }
 }
 
 PingSocket::PingSocket(RawModule& module)
@@ -591,7 +608,9 @@ void PingSocket::take(void* context, const unsigned char* bytes, size_t length,
     entry.from.received_ns = syscall::RealtimeNanoseconds();
     entry.from.datagram_bytes = entry.length;
     base::CopyBytes(entry.bytes, icmp, entry.length);
-    static_cast<void>(self.waiting_.push(entry));
+    if (self.waiting_.push(entry)) {
+        self.notify_input();
+    }
 }
 
 base::Result<void> Socket::begin_listen(unsigned long /*backlog*/) {
@@ -657,6 +676,9 @@ base::Result<unsigned long> TcpSocket::transmit(const void* source, unsigned lon
     if (!kGiven.ok()) {
         return kGiven.error();
     }
+    if (count != 0 && kGiven.value() == 0) {
+        return base::KernelError::kWouldBlock;
+    }
     return kGiven.value();
 }
 
@@ -708,6 +730,19 @@ base::Result<void> TcpSocket::report_peer(SocketAddress& peer) const {
     }
     peer = peer_;
     return {};
+}
+
+fs::PollState TcpSocket::poll_state(unsigned int events) const {
+    if (listening_) {
+        return module_.poll_listener(listener_, events);
+    }
+    if (!opened_) {
+        return {.ready = static_cast<unsigned short>((events & 4U) | 16U)};
+    }
+    return module_.poll_connection(connection_, events);
+}
+unsigned short TcpSocket::poll_events(unsigned int events) const {
+    return poll_state(events).ready;
 }
 
 bool TcpSocket::holds_input() const {

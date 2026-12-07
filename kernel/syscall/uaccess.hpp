@@ -75,4 +75,7 @@ void ArmWindows(bool supported);
  */
 [[nodiscard]] bool CopyToUser(Word destination, const void* source, Word bytes);
 
+/// Atomically compare a writable aligned user word, returning false on access failure.
+bool CompareExchangeWord(Word address, unsigned& expected, unsigned desired);
+
 }  // namespace cinux::syscall::uaccess

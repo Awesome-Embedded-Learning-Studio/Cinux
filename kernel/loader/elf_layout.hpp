@@ -87,8 +87,8 @@ struct ElfImage {
     const std::uint8_t* segments;         ///< Pointer to the program-header table inside the file.
     std::uint16_t       segment_count;    ///< Loadable candidates in the table.
     std::uint16_t       segment_size;     ///< Bytes per program-header entry.
-    std::uint8_t        elf_class;        ///< ELF class the image declared: 1 is 32-bit, 2 is 64-bit.
-    std::uint16_t       machine;          ///< Machine number from the header; the arch decides if it
+    std::uint8_t        elf_class;        ///< ELF class: 1 is 32-bit, 2 is 64-bit.
+    std::uint16_t       machine;          ///< Machine number; the arch decides if it
                                           ///< may run here.
 };
 

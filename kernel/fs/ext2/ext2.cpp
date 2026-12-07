@@ -36,6 +36,7 @@
 #include "kernel/fs/ext2/ext2_layout.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/vfs.hpp"
+#include "kernel/proc/credentials.hpp"
 #include "kernel/proc/sync.hpp"
 #include "kernel/syscall/syscall.hpp"
 
@@ -79,13 +80,15 @@ base::Result<void> Ext2::mount() {
     if (sb_.s_magic != kMagic) {
         return base::KernelError::kIOError;
     }
-    if (sb_.s_log_block_size != 0 || sb_.s_feature_incompat != 0 ||
+    if (sb_.s_creator_os != 0 || sb_.s_rev_level != 1 || sb_.s_feature_ro_compat != 0 ||
+        sb_.s_log_block_size != 0 || sb_.s_feature_incompat != 0 ||
         sb_.s_inode_size < sizeof(Inode) || kVolumeBlockBytes % sb_.s_inode_size != 0) {
         return base::KernelError::kNotSupported;
     }
     if (sb_.s_first_data_block != 1 || sb_.s_blocks_count <= sb_.s_first_data_block ||
         sb_.s_blocks_per_group == 0 || sb_.s_blocks_per_group > kVolumeBlockBytes * 8 ||
-        sb_.s_inodes_per_group == 0) {
+        sb_.s_inodes_per_group == 0 || sb_.s_inodes_per_group > kVolumeBlockBytes * 8 ||
+        sb_.s_first_ino < 11 || sb_.s_first_ino > sb_.s_inodes_count) {
         return base::KernelError::kIOError;
     }
 
@@ -148,15 +151,19 @@ base::Result<void> Ext2::expand_symlink(const Inode& inode, unsigned long ino,
             return base::KernelError::kIOError;
         }
     }
-    char                   expanded[kFsPathMax]{};
-    const std::string_view kParent = plan.path.substr(0, plan.parent_bytes);
-    const auto             kFold = base::FoldOntoPath(kParent, target, expanded, sizeof(expanded));
-    if (!kFold.ok || kFold.length + plan.rest.size() >= kFsPathMax) {
+    // Keep a relative expansion relative to the original directory anchor.
+    // Folding into an absolute path silently redirected lookup_at to the root.
+    const auto parent =
+        target[0] == '/' ? std::string_view{} : plan.path.substr(0, plan.parent_bytes);
+    const auto bytes = parent.size() + kBytes + plan.rest.size();
+    if (bytes >= kFsPathMax) {
         return base::KernelError::kInvalidArgument;
     }
-    base::CopyBytes(expanded + kFold.length, plan.rest.data(), plan.rest.size());
-    base::CopyBytes(plan.pending, expanded, kFold.length + plan.rest.size());
-    plan.pending[kFold.length + plan.rest.size()] = '\0';
+    char expanded[kFsPathMax]{};
+    base::CopyBytes(expanded, parent.data(), parent.size());
+    base::CopyBytes(expanded + parent.size(), target, kBytes);
+    base::CopyBytes(expanded + parent.size() + kBytes, plan.rest.data(), plan.rest.size());
+    base::CopyBytes(plan.pending, expanded, bytes + 1);
     return {};
 }
 
@@ -169,7 +176,7 @@ base::Result<Inode> Ext2::read_child(const Inode& parent, std::string_view name,
         return parent;
     }
     if (name == ".." && ino == kRootInode) {
-        return base::KernelError::kNotSupported;
+        return parent;
     }
     const auto kChild = lookup_in_dir(parent, name);
     if (!kChild.ok()) {
@@ -191,7 +198,79 @@ base::Result<FsNode> Ext2::lookup_held(std::string_view path) {
     }
     return kNode;
 }
-base::Result<FsNode> Ext2::lookup_locked(std::string_view path) {
+base::Result<FsNode> Ext2::lookup_nofollow(std::string_view path) {
+    const proc::MutexGuard gate(write_gate_);
+    const auto             node = lookup_locked(path, false);
+    if (node.ok()) {
+        retain_locked(node.value());
+    }
+    return node;
+}
+base::Result<FsNode> Ext2::lookup_at_nofollow(FsNode base, std::string_view rest) {
+    const proc::MutexGuard gate(write_gate_);
+    if (!mounted_) {
+        return base::KernelError::kIOError;
+    }
+    if (base.type != InodeType::kDirectory || rest.empty() || rest.front() == '/' ||
+        rest.size() >= kFsPathMax) {
+        return base::KernelError::kInvalidArgument;
+    }
+    char pending[kFsPathMax]{};
+    base::CopyBytes(pending, rest.data(), rest.size());
+    const auto node = walk_from(base.ino, pending, false);
+    if (node.ok()) {
+        retain_locked(node.value());
+    }
+    return node;
+}
+base::Result<FsNode> Ext2::lookup_access_at(FsNode base, std::string_view path,
+                                            const Credentials& credentials, unsigned mask,
+                                            bool follow) {
+    const proc::MutexGuard guard(write_gate_);
+    if (!mounted_) {
+        return base::KernelError::kIOError;
+    }
+    if (base.type != InodeType::kDirectory) {
+        return base::KernelError::kNotADirectory;
+    }
+    if (path.empty() || path.front() == '/' || path.size() >= kFsPathMax) {
+        return base::KernelError::kInvalidArgument;
+    }
+    char pending[kFsPathMax]{};
+    base::CopyBytes(pending, path.data(), path.size());
+    const auto node = walk_from(base.ino, pending, follow, &credentials);
+    if (!node.ok()) {
+        return node;
+    }
+    const auto inode = read_inode(node.value().ino);
+    if (!inode.ok()) {
+        return inode.error();
+    }
+    if (!inode_allows(inode.value(), credentials, mask)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    retain_locked(node.value());
+    return node;
+}
+base::Result<FsNode> Ext2::lookup_access(std::string_view path, const Credentials& credentials,
+                                         unsigned mask, bool follow) {
+    const proc::MutexGuard guard(write_gate_);
+    const auto             node = lookup_locked(path, follow, &credentials);
+    if (!node.ok()) {
+        return node;
+    }
+    const auto inode = read_inode(node.value().ino);
+    if (!inode.ok()) {
+        return inode.error();
+    }
+    if (!inode_allows(inode.value(), credentials, mask)) {
+        return base::KernelError::kPermissionDenied;
+    }
+    retain_locked(node.value());
+    return node;
+}
+base::Result<FsNode> Ext2::lookup_locked(std::string_view path, bool follow,
+                                         const Credentials* credentials) {
     if (!mounted_) {
         return base::KernelError::kIOError;
     }
@@ -201,7 +280,7 @@ base::Result<FsNode> Ext2::lookup_locked(std::string_view path) {
         return base::KernelError::kInvalidArgument;
     }
     base::CopyBytes(pending, path.data(), path.size());
-    return walk_from(kRootInode, pending);
+    return walk_from(kRootInode, pending, follow, credentials);
 }
 
 base::Result<FsNode> Ext2::lookup_at(FsNode base, std::string_view rest) {
@@ -244,15 +323,14 @@ base::Result<bool> Ext2::redirect_through_link(const LinkSpot& spot, const Inode
     if (!kExpanded.ok()) {
         return kExpanded.error();
     }
-    if (spot.start_ino != kRootInode && spot.pending[0] == '/') {
-        return base::KernelError::kNotSupported;
-    }
     return true;
 }
 
-base::Result<FsNode> Ext2::walk_from(unsigned long start_ino, char* pending) {
+base::Result<FsNode> Ext2::walk_from(unsigned long start_ino, char* pending, bool follow,
+                                     const Credentials* subject) {
+    const auto credentials = subject != nullptr ? *subject : proc::CurrentCredentials();
     for (unsigned int followed = 0; followed <= 40; ++followed) {
-        unsigned long current_ino = start_ino;
+        unsigned long current_ino = pending[0] == '/' ? kRootInode : start_ino;
         auto          current     = read_inode(current_ino);
         if (!current.ok()) {
             return current.error();
@@ -262,12 +340,22 @@ base::Result<FsNode> Ext2::walk_from(unsigned long start_ino, char* pending) {
         std::string_view       part;
         bool                   redirected = false;
         while (base::NextComponent(walk, part)) {
+            if (!IsDirectoryMode(current.value().i_mode)) {
+                return base::KernelError::kNotADirectory;
+            }
+            if (!inode_allows(current.value(), credentials, 1)) {
+                return base::KernelError::kPermissionDenied;
+            }
             current = read_child(current.value(), part, current_ino);
             if (!current.ok()) {
                 return current.error();
             }
-            if (!IsSymlinkMode(current.value().i_mode)) {
+            if (!IsSymlinkMode(current.value().i_mode) ||
+                (!follow && walk.rest.empty() && !kPath.ends_with('/'))) {
                 continue;
+            }
+            if (followed == 40) {
+                return base::KernelError::kSymlinkLoop;
             }
             const auto kLink = redirect_through_link(
                 {
@@ -275,7 +363,6 @@ base::Result<FsNode> Ext2::walk_from(unsigned long start_ino, char* pending) {
                     .part      = part,
                     .rest      = walk.rest,
                     .pending   = pending,
-                    .start_ino = start_ino,
                 },
                 current.value(), current_ino);
             if (!kLink.ok()) {
@@ -294,7 +381,7 @@ base::Result<FsNode> Ext2::walk_from(unsigned long start_ino, char* pending) {
             };
         }
     }
-    return base::KernelError::kInvalidArgument;
+    return base::KernelError::kSymlinkLoop;
 }
 
 base::Result<unsigned long> Ext2::read(FsNode node, unsigned long offset, void* sink,
@@ -341,6 +428,17 @@ base::Result<unsigned long> Ext2::read_locked(FsNode node, unsigned long offset,
                             reinterpret_cast<const unsigned char*>(block) + kBlockShift, kChunk);
         }
         done += kChunk;
+    }
+    if (done != 0 && clock_ != nullptr) {
+        auto       inode = kFile.value();
+        const auto now   = now_stamp();
+        if (inode.i_atime <= inode.i_mtime || inode.i_atime <= inode.i_ctime ||
+            (now >= inode.i_atime && now - inode.i_atime >= 86400)) {
+            inode.i_atime = now;
+            if (!write_inode(node.ino, inode)) {
+                return base::KernelError::kIOError;
+            }
+        }
     }
     return done;
 }
@@ -416,9 +514,13 @@ base::Result<void> Ext2::stat(FsNode node, FsStat& probed) {
     const Inode& on_disk = kRead.value();
     probed.ino           = node.ino;
     probed.mode          = on_disk.i_mode;
+    probed.uid           = inode_uid(on_disk);
+    probed.gid           = inode_gid(on_disk);
     probed.links         = on_disk.i_links_count;
     probed.size          = on_disk.i_size;
     probed.mtime         = on_disk.i_mtime;
+    probed.atime         = on_disk.i_atime;
+    probed.ctime         = on_disk.i_ctime;
     return {};
 }
 
@@ -427,6 +529,9 @@ std::uint32_t Ext2::now_stamp() {
 }
 
 bool Ext2::read_block(unsigned long block, void* sink) {
+    if (block < sb_.s_first_data_block || block >= sb_.s_blocks_count) {
+        return false;
+    }
     return read_storage(driver::Lba{.value = block * kBlockSectors}, sink, kVolumeBlockBytes);
 }
 

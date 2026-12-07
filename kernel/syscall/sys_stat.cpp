@@ -27,7 +27,8 @@ long long HandleStat(const SyscallFrame& frame) {
     return StatPath(storage, frame.rsi);
 }
 
-long long StatPathInto(const char* path, Word destination, arch::abi::StatLayout layout) {
+long long StatPathInto(const char* path, Word destination, arch::abi::StatLayout layout,
+                       bool follow = true) {
     if (!UserRangeWritable(destination, layout.bytes)) {
         return -kEfault;
     }
@@ -37,12 +38,14 @@ long long StatPathInto(const char* path, Word destination, arch::abi::StatLayout
     }
     const fs::FsView& flat = kView.value();
 
-    const base::Result<fs::FsNode> kNode = flat.ops->lookup(flat.self, flat.rest);
+    const auto kNode = follow ? flat.ops->lookup_held(flat.self, flat.rest)
+                              : flat.ops->lookup_nofollow(flat.self, flat.rest);
     if (!kNode.ok()) {
         return -ErrnoFrom(kNode.error());
     }
     fs::FsStat               probed{};
     const base::Result<void> kProbed = flat.ops->stat(flat.self, kNode.value(), probed);
+    flat.ops->release(flat.self, kNode.value());
     if (!kProbed.ok()) {
         return -ErrnoFrom(kProbed.error());
     }
@@ -77,7 +80,7 @@ long long HandleStat64(const SyscallFrame& frame) {
     return StatPathInto(storage, frame.rsi, arch::abi::kStat64Layout);
 }
 
-long long StatPathAt(Word descriptor, const char* relative, Word destination) {
+long long StatPathAt(Word descriptor, const char* relative, Word destination, bool follow) {
     if (!UserRangeWritable(destination, arch::abi::kStatLayout.bytes)) {
         return -kEfault;
     }
@@ -90,7 +93,8 @@ long long StatPathAt(Word descriptor, const char* relative, Word destination) {
         return -kEnotdir;
     }
     const base::Result<fs::FsNode> kNode =
-        anchor->ops->lookup_at(anchor->backend, anchor->node, relative);
+        follow ? anchor->ops->lookup_at(anchor->backend, anchor->node, relative)
+               : anchor->ops->lookup_at_nofollow(anchor->backend, anchor->node, relative);
     if (!kNode.ok()) {
         return kNode.error() == base::KernelError::kNotSupported ? -kEopnotsupp
                                                                  : -ErrnoFrom(kNode.error());
@@ -101,17 +105,21 @@ long long StatPathAt(Word descriptor, const char* relative, Word destination) {
     if (!kProbed.ok()) {
         return -ErrnoFrom(kProbed.error());
     }
-    SyscallStat sink{};
-    sink.ino   = probed.ino;
-    sink.mode  = probed.mode;
-    sink.links = probed.links;
-    sink.size  = static_cast<std::int64_t>(probed.size);
-    sink.rdev  = probed.rdev;
-    sink.mtime = probed.mtime;
-    if (!uaccess::CopyToUser(destination, &sink, sizeof(sink))) {
+    unsigned char record[arch::abi::kStatLayout.bytes]{};
+    WriteStatRecord(record, probed);
+    if (!uaccess::CopyToUser(destination, record, sizeof(record))) {
         return -kEfault;
     }
     return 0;
+}
+
+long long StatPathNoFollow(const char* path, Word destination) {
+    return StatPathInto(path, destination, arch::abi::kStatLayout, false);
+}
+long long HandleLstat(const SyscallFrame& frame) {
+    char       path[fs::kFsPathMax]{};
+    const auto bad = FoldUserPath(frame.rdi, path, sizeof(path));
+    return bad < 0 ? bad : StatPathNoFollow(path, frame.rsi);
 }
 
 

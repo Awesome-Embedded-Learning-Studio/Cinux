@@ -90,13 +90,16 @@ unsigned long Pmm::frame_index(PhysAddr phys) {
     return cinux::base::math::Floor(phys.raw, cinux::arch::page::kSize);
 }
 
-void Pmm::retain_frame(PhysAddr phys) {
+bool Pmm::retain_frame(PhysAddr phys) {
     const cinux::arch::IrqGuard kGuard;
     const auto                  kLock  = lock_.guard();
     const unsigned long         kIndex = frame_index(phys);
     cinux::base::safety::Check(kIndex < kPmmTotalPages, "retain of a frame the ledger never saw");
-    cinux::base::safety::Check(shares_[kIndex] != 0xFF, "frame shared past the count's width");
+    if (shares_[kIndex] == kShareCeiling) {
+        return false;
+    }
     shares_[kIndex]++;
+    return true;
 }
 
 unsigned long Pmm::release_frame(PhysAddr phys) {

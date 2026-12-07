@@ -27,10 +27,44 @@
 #include "cinux/shared.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/fs/mount_lease.hpp"
+#include "kernel/proc/credentials.hpp"
 
 namespace cinux::fs {
 
 base::Result<FsView> Vfs::resolve(std::string_view path) const {
+    return resolve_as(path, proc::CurrentCredentials());
+}
+
+base::Result<FsView> Vfs::resolve_as(std::string_view path, const Credentials& credentials) const {
+    auto result = route(path);
+    if (!result.ok() || credentials.uid == 0) {
+        return result;
+    }
+    // A deeper mount must not bypass search permission on namespace ancestors.
+    // Each route snapshots its lease; backend calls happen outside the table lock.
+    for (std::size_t end = 1; end < path.size(); ++end) {
+        if (end != 1 && path[end] != '/') {
+            continue;
+        }
+        const auto ancestor = route(path.substr(0, end));
+        if (!ancestor.ok()) {
+            return ancestor.error();
+        }
+        const auto& view = ancestor.value();
+        const auto  node = view.ops->lookup_access(view.self, view.rest, credentials, 1, true);
+        if (!node.ok()) {
+            return node.error();
+        }
+        const bool directory = node.value().type == InodeType::kDirectory;
+        view.ops->release(view.self, node.value());
+        if (!directory) {
+            return base::KernelError::kNotADirectory;
+        }
+    }
+    return result;
+}
+
+base::Result<FsView> Vfs::route(std::string_view path) const {
     const arch::IrqGuard kIrq;
     const auto           kGuard = gate_.guard();
     if (path.empty() || path.front() != '/') {

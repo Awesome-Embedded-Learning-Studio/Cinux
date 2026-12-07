@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include "cinux/assert.hpp"
+#include "cinux/format.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/result.hpp"
 #include "kernel/drivers/device/device.hpp"
@@ -134,6 +135,12 @@ base::Result<FsNode> DevFs::lookup(std::string_view path) {
             .size   = 0,
         };
     }
+    if (path == "pts" && dynamic_ != nullptr) {
+        return FsNode{.opaque = nullptr,
+                      .type   = InodeType::kDirectory,
+                      .ino    = driver::kPtyInoBase,
+                      .size   = 0};
+    }
     const unsigned long kSlash = path.find('/');
     if (kSlash != std::string_view::npos) {
         if (dynamic_ == nullptr) {
@@ -192,7 +199,7 @@ base::Result<bool> DevFs::read_dir(FsNode node, unsigned long index, FsDirent& e
         return base::KernelError::kNotADirectory;
     }
     entry      = FsDirent{};
-    entry.ino  = 1;
+    entry.ino  = node.ino;
     entry.type = InodeType::kDirectory;
     if (index == 0) {
         entry.name[0] = '.';
@@ -201,9 +208,36 @@ base::Result<bool> DevFs::read_dir(FsNode node, unsigned long index, FsDirent& e
     if (index == 1) {
         entry.name[0] = '.';
         entry.name[1] = '.';
+        entry.ino     = 1;
         return true;
     }
+    if (node.ino == driver::kPtyInoBase && dynamic_ != nullptr) {
+        unsigned long seen = 0;
+        for (unsigned long pair = 0; pair < driver::kPtyPairs; ++pair) {
+            char                    path[32]{};
+            const base::format::Arg args[] = {base::format::NumU(pair)};
+            base::format::FormatToBuf(path, sizeof(path), "pts/%lu",
+                                      base::format::ArgsView::of(args));
+            const auto child = dynamic_(path);
+            if (!child.ok()) {
+                continue;
+            }
+            if (seen++ != index - 2) {
+                continue;
+            }
+            base::CopyBytes(entry.name, path + 4, base::StrLength(path + 4, 28) + 1);
+            entry.ino  = child.value().ino;
+            entry.type = InodeType::kCharDevice;
+            return true;
+        }
+        return false;
+    }
     const unsigned long kSeat = index - 2;
+    if (kSeat == count_ && dynamic_ != nullptr) {
+        base::CopyBytes(entry.name, "pts", 4);
+        entry.ino = driver::kPtyInoBase;
+        return true;
+    }
     if (kSeat >= count_) {
         return false;
     }

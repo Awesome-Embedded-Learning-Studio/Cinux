@@ -51,13 +51,15 @@ void WriteStatRecord(unsigned char* sink, const fs::FsStat& probed,
     }
     PutField(sink, kLayout.mode_off, probed.mode, kLayout.mode_size);
     PutField(sink, kLayout.links_off, probed.links, kLayout.links_size);
+    PutField(sink, kLayout.uid_off, probed.uid, kLayout.uid_size);
+    PutField(sink, kLayout.gid_off, probed.gid, kLayout.gid_size);
     PutField(sink, kLayout.rdev_off, probed.rdev, kLayout.rdev_size);
     PutField(sink, kLayout.size_off, probed.size, kLayout.size_size);
     PutField(sink, kLayout.blksize_off, 4096, kLayout.blksize_size);
     PutField(sink, kLayout.blocks_off, (probed.size + 511UL) / 512UL, kLayout.blocks_size);
-    PutField(sink, kLayout.atime_off, probed.mtime, kLayout.time_size);
+    PutField(sink, kLayout.atime_off, probed.atime, kLayout.time_size);
     PutField(sink, kLayout.mtime_off, probed.mtime, kLayout.time_size);
-    PutField(sink, kLayout.ctime_off, probed.mtime, kLayout.time_size);
+    PutField(sink, kLayout.ctime_off, probed.ctime, kLayout.time_size);
 }
 
 long long StatDescriptor(unsigned long long descriptor, unsigned long long destination,
@@ -80,7 +82,7 @@ long long StatDescriptor(unsigned long long descriptor, unsigned long long desti
     }
     unsigned char record[arch::abi::kStat64Layout.bytes] = {};
     WriteStatRecord(record, probed, layout);
-    if (!uaccess::CopyToUser(destination, record, sizeof(record))) {
+    if (!uaccess::CopyToUser(destination, record, layout.bytes)) {
         return -kEfault;
     }
     return 0;

@@ -54,4 +54,15 @@ inline constexpr unsigned long kPmmTotalPages = kPmmMaxPhys / cinux::arch::page:
 inline constexpr unsigned long kPmmBitmapWords =
     cinux::base::bit::Bitmap::words_for(kPmmTotalPages);
 
+/**
+ * @brief   Share-count ceiling: a frame at this count refuses more mappings.
+ * @note    The refusal travels as a failed retain, and the caller unwinds
+ *          its own step, so a deep fork chain degrades into an ENOMEM
+ *          fork instead of the whole-machine stop the one-byte counter
+ *          used to make at 255.
+ * @since   0.9.1
+ * @ingroup kernel_mm
+ */
+inline constexpr unsigned short kShareCeiling = 0xFFFF;
+
 }  // namespace cinux::mm

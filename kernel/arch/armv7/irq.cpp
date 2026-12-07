@@ -58,22 +58,15 @@ bool g_trace_ticks = true;
 
 void serve_timer() {
     ++g_ticks;
-    // The neutral heartbeat counts too: the clock every timeout is
-    // measured against lives in Tick, and this port used never to feed
-    // it, so a 15 ms poll waited forever. This timer runs slower than
-    // the neutral rate, so one interrupt credits the ticks it covers.
-    constexpr unsigned long kTicksPerInterrupt = cinux::time::kTickHz.value / 10UL;
-    for (unsigned long credit = 0; credit < kTicksPerInterrupt; ++credit) {
-        cinux::time::Tick::self().on_interrupt();
-    }
-    if (g_trace_ticks && (g_ticks % 2) == 1) {
+    cinux::time::Tick::self().on_interrupt();
+    if (g_trace_ticks && (g_ticks % (cinux::time::kTickHz.value / 5UL)) == 1) {
         cinux::armv7::UartWrite("[armv7] tick ");
         print_unsigned(g_ticks);
         cinux::armv7::UartWrite("\n");
     }
     // One interrupt per neutral tick: the same rate x86's PIT keeps, so
     // a second is a second on both lanes.
-    cinux::armv7::TimerArmAfter(cinux::armv7::TimerFrequency() / 10U);
+    cinux::armv7::TimerArmAfter(cinux::armv7::TimerFrequency() / cinux::time::kTickHz.value);
 }
 
 

@@ -15,6 +15,8 @@
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::syscall {
+/// Install or query this thread's alternate signal stack.
+long long HandleSigaltstack(const SyscallFrame& frame);
 
 /**
  * @brief Return pending blocked signals in the caller's kernel-sized set.

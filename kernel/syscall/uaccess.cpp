@@ -44,4 +44,12 @@ bool CopyToUser(Word destination, const void* source, Word bytes) {
                                     bytes);
 }
 
+bool CompareExchangeWord(Word address, unsigned& expected, unsigned desired) {
+    if ((address & 3U) != 0 || !UserRangeReadable(address, sizeof(unsigned)) ||
+        !UserRangeWritable(address, sizeof(unsigned))) {
+        return false;
+    }
+    return arch::CompareExchangeUserWord(address, expected, desired);
+}
+
 }  // namespace cinux::syscall::uaccess

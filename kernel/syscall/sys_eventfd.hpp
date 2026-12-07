@@ -18,8 +18,10 @@ long long HandleEventfd2(const SyscallFrame& frame);
  * @param[in] events Poll event bits the caller cares about.
  * @param[out] ready Receives the bits that are ready now.
  * @param[out] write_sequence Optional successful-write sequence for edge notifications.
+ * @param[out] read_sequence Optional successful-read sequence for writable notifications.
  * @return true for an event counter, false for another open description.
  */
-bool PollEventCounter(const fs::OpenFile* file, unsigned int events, unsigned short& ready,
-                      unsigned long long* write_sequence = nullptr);
+bool      PollEventCounter(const fs::OpenFile* file, unsigned int events, unsigned short& ready,
+                           unsigned long long* write_sequence = nullptr,
+                           unsigned long long* read_sequence  = nullptr);
 }

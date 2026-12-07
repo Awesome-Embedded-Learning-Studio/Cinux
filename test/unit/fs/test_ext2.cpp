@@ -350,6 +350,10 @@ BakedVolume& baked() {
     }
 
     const std::vector<std::string> kLinks = {
+        "mkdir anchors",
+        "symlink anchors/absolute /small.txt",
+        "symlink anchors/relative absolute",
+        "symlink anchors/parent ../small.txt",
         "symlink relative small.txt",
         "symlink absolute /small.txt",
         "symlink chained relative",
@@ -885,6 +889,11 @@ TEST("ext2: mount refuses volumes with broken or unsupported shapes") {
         {.offset = 1024 + 40, .value = 1, .as_u16 = false},
         {.offset = 1024 + 88, .value = 136, .as_u16 = true},
         {.offset = 1024 + 96, .value = 1, .as_u16 = false},
+        {.offset = 1024 + 76, .value = 0, .as_u16 = false},
+        {.offset = 1024 + 76, .value = 2, .as_u16 = false},
+        {.offset = 1024 + 72, .value = 1, .as_u16 = false},
+        {.offset = 1024 + 100, .value = 0x80000000U, .as_u16 = false},
+        {.offset = 1024 + 40, .value = 8193, .as_u16 = false},
     };
     const BakedVolume& bake = baked();
     ASSERT_TRUE(bake.ok);
@@ -1804,4 +1813,302 @@ TEST("ext2 regression: a detached directory handle cannot create an unreachable 
     ASSERT_EQ(kChild.error(), cinux::base::KernelError::kNotFound);
     ASSERT_TRUE(volume.sync());
     ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-review-detached.img", disk.image()));
+}
+
+TEST("ext2 abilities: root dotdot stays at root and symlink loops have their own error") {
+    auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    const auto kRoot = bake.volume->lookup("");
+    ASSERT_TRUE(kRoot.ok());
+    for (const auto* path : {"..", "/..", "../../..", "anchors/../.."}) {
+        const auto kNode = bake.volume->lookup(path);
+        ASSERT_TRUE(kNode.ok());
+        ASSERT_EQ(kNode.value().ino, kRoot.value().ino);
+    }
+    const auto kLoop = bake.volume->lookup("cycle");
+    ASSERT_FALSE(kLoop.ok());
+    ASSERT_EQ(kLoop.error(), cinux::base::KernelError::kSymlinkLoop);
+    const auto kAnchor = bake.volume->lookup_held("anchors");
+    ASSERT_TRUE(kAnchor.ok());
+    const auto kNode = bake.volume->lookup_at(kAnchor.value(), "absolute");
+    ASSERT_TRUE(kNode.ok());
+    ASSERT_EQ(kNode.value().ino, bake.volume->lookup("small.txt").value().ino);
+    bake.volume->release(kNode.value());
+    for (const auto* relative : {"relative", "parent"}) {
+        const auto followed = bake.volume->lookup_at(kAnchor.value(), relative);
+        ASSERT_TRUE(followed.ok());
+        ASSERT_EQ(followed.value().ino, kNode.value().ino);
+        bake.volume->release(followed.value());
+    }
+    bake.volume->release(kAnchor.value());
+}
+
+TEST("ext2 abilities: clear reserved inode bits never allocate a reserved inode") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    auto       image      = bake.image;
+    const auto kBitmap    = peek_u32(image, 2048 + offsetof(GroupDescriptor, bg_inode_bitmap));
+    image[kBitmap * 1024] = 0;
+    cinux::test::ImageDisk    disk(std::move(image));
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache);
+    ASSERT_TRUE(volume.mount().ok());
+    const auto kMade = volume.make_file("reserved-bit-test");
+    ASSERT_TRUE(kMade.ok());
+    ASSERT_TRUE(kMade.value().ino >= 11);
+    ASSERT_EQ(volume.lookup("").value().ino, 2UL);
+}
+
+TEST("ext2 abilities: corrupt data block numbers reject truncate without publishing changes") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    const auto kFile = bake.volume->lookup("small.txt");
+    ASSERT_TRUE(kFile.ok());
+    const auto kTable  = peek_u32(bake.image, 2048 + offsetof(GroupDescriptor, bg_inode_table));
+    const auto kStride = static_cast<unsigned long>(bake.image[1024 + 88]) |
+                         (static_cast<unsigned long>(bake.image[1024 + 89]) << 8U);
+    for (const auto block : {peek_u32(bake.image, 1024 + 4), 0xFFFFFFFFU}) {
+        auto image = bake.image;
+        poke_u32(image, kTable * 1024 + (kFile.value().ino - 1) * kStride + 40, block);
+        const auto                before = image;
+        cinux::test::ImageDisk    disk(std::move(image));
+        cinux::driver::BlockQueue queue(disk);
+        cinux::driver::BlockCache cache(queue, 8);
+        cinux::fs::ext2::Ext2     volume(cache);
+        ASSERT_TRUE(volume.mount().ok());
+        const auto kNode = volume.lookup("small.txt");
+        ASSERT_TRUE(kNode.ok());
+        const auto kCut = volume.truncate(kNode.value());
+        ASSERT_FALSE(kCut.ok());
+        ASSERT_EQ(kCut.error(), cinux::base::KernelError::kIOError);
+        ASSERT_TRUE(volume.sync());
+        ASSERT_TRUE(disk.image() == before);
+    }
+}
+
+namespace {
+
+void assert_block_counts(const std::vector<std::uint8_t>& image) {
+    const auto    kBlocks   = peek_u32(image, 1024 + offsetof(Superblock, s_blocks_count));
+    const auto    kFirst    = peek_u32(image, 1024 + offsetof(Superblock, s_first_data_block));
+    const auto    kPerGroup = peek_u32(image, 1024 + offsetof(Superblock, s_blocks_per_group));
+    unsigned long total     = 0;
+    for (unsigned long group = 0, start = kFirst; start < kBlocks; ++group, start += kPerGroup) {
+        const auto    kDescriptor = 2048 + group * sizeof(GroupDescriptor);
+        const auto    kBitmap     = peek_u32(image, kDescriptor);
+        unsigned long free        = 0;
+        for (unsigned long bit = 0; bit < kPerGroup && start + bit < kBlocks; ++bit) {
+            if ((image[kBitmap * 1024 + bit / 8] & (1U << (bit % 8))) == 0) {
+                ++free;
+            }
+        }
+        const auto kCountOffset = kDescriptor + offsetof(GroupDescriptor, bg_free_blocks_count);
+        const unsigned long kGroupFree =
+            image[kCountOffset] | (static_cast<unsigned long>(image[kCountOffset + 1]) << 8U);
+        ASSERT_EQ(free, kGroupFree);
+        total += free;
+    }
+    ASSERT_EQ(total, peek_u32(image, 1024 + offsetof(Superblock, s_free_blocks_count)));
+}
+
+}  // namespace
+
+TEST("ext2 abilities: allocation failure keeps bitmap and both free counters consistent") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    // Put the bitmap on a different cache page from both counters. With
+    // one cache page in the original layout, fault injection could not
+    // interrupt the bitmap/counter boundary and the old code passed.
+    auto       seed       = bake.image;
+    const auto kBitmap    = peek_u32(seed, 2048);
+    const auto kRelocated = seed.size() / 1024 - 1;
+    cinux::base::CopyBytes(seed.data() + kRelocated * 1024, seed.data() + kBitmap * 1024, 1024);
+    poke_u32(seed, 2048, static_cast<std::uint32_t>(kRelocated));
+    unsigned long failures  = 0;
+    unsigned long successes = 0;
+    for (unsigned long cut = 0; cut < 16; ++cut) {
+        cinux::test::ImageDisk    disk(seed);
+        cinux::driver::BlockQueue queue(disk);
+        cinux::driver::BlockCache cache(queue, 2);
+        cinux::fs::ext2::Ext2     volume(cache);
+        ASSERT_TRUE(volume.mount().ok());
+        const auto kNode = volume.lookup("small.txt");
+        ASSERT_TRUE(kNode.ok());
+        disk.fail_reads_from(disk.read_count() + cut);
+        const auto kWrite = volume.write(kNode.value(), 30 * 1024, "X", 1);
+        if (kWrite.ok()) {
+            ++successes;
+        } else {
+            ++failures;
+        }
+        disk.fail_reads_from(~0UL);
+        ASSERT_TRUE(volume.sync());
+        assert_block_counts(disk.image());
+    }
+    ASSERT_NE(failures, 0UL);
+    ASSERT_NE(successes, 0UL);
+}
+
+namespace {
+unsigned long long g_directory_clock = 0;
+unsigned long long directory_clock() {
+    return g_directory_clock;
+}
+
+void assert_directory_stamp(cinux::fs::ext2::Ext2& volume, cinux::test::ImageDisk& disk,
+                            std::string_view path) {
+    const auto kNode = volume.lookup(path);
+    ASSERT_TRUE(kNode.ok());
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(volume.stat(kNode.value(), stat).ok());
+    ASSERT_EQ(stat.mtime, g_directory_clock);
+    ASSERT_TRUE(volume.sync());
+    const auto& image   = disk.image();
+    const auto  kTable  = peek_u32(image, 2048 + offsetof(GroupDescriptor, bg_inode_table));
+    const auto  kStride = peek_u16(image, 1024 + offsetof(Superblock, s_inode_size));
+    const auto  kInode  = kTable * 1024 + (kNode.value().ino - 1) * kStride;
+    ASSERT_EQ(peek_u32(image, kInode + offsetof(Inode, i_mtime)), g_directory_clock);
+    ASSERT_EQ(peek_u32(image, kInode + offsetof(Inode, i_ctime)), g_directory_clock);
+}
+}
+
+TEST("ext2 abilities: mkdir unlink and rename persist both parent directory timestamps") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    cinux::test::ImageDisk    disk(bake.image);
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache, directory_clock);
+    ASSERT_TRUE(volume.mount().ok());
+    g_directory_clock = frozen_clock();
+    ASSERT_TRUE(volume.make_dir("stamp-from").ok());
+    ASSERT_TRUE(volume.make_dir("stamp-to").ok());
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.make_dir("stamp-from/child").ok());
+    assert_directory_stamp(volume, disk, "stamp-from");
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.make_file("stamp-from/source").ok());
+    assert_directory_stamp(volume, disk, "stamp-from");
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.rename("stamp-from/source", "stamp-to/target").ok());
+    assert_directory_stamp(volume, disk, "stamp-from");
+    assert_directory_stamp(volume, disk, "stamp-to");
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.unlink("stamp-from/child").ok());
+    assert_directory_stamp(volume, disk, "stamp-from");
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.make_file("stamp-to/replaced").ok());
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.rename("stamp-to/target", "stamp-to/replaced").ok());
+    assert_directory_stamp(volume, disk, "stamp-to");
+    ++g_directory_clock;
+    ASSERT_TRUE(volume.unlink("stamp-to/replaced").ok());
+    assert_directory_stamp(volume, disk, "stamp-to");
+    ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-abilities-directory-stamps.img", disk.image()));
+}
+
+TEST("ext2 abilities: arbitrary truncate prunes indirect blocks and zeroes regrown tail") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    cinux::test::ImageDisk    disk(bake.image);
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache, frozen_clock);
+    ASSERT_TRUE(volume.mount().ok());
+    const auto  node = volume.make_file("resize").value();
+    std::string bytes(300 * 1024, 'x');
+    ASSERT_EQ(volume.write(node, 0, bytes.data(), bytes.size()).value(), bytes.size());
+    ASSERT_TRUE(volume.truncate(node, 13 * 1024 + 7).ok());
+    ASSERT_TRUE(volume.truncate(node, 300 * 1024).ok());
+    std::string readback(bytes.size(), '!');
+    ASSERT_EQ(volume.read(node, 0, readback.data(), readback.size()).value(), readback.size());
+    for (unsigned n = 0; n < readback.size(); ++n) {
+        ASSERT_EQ(readback[n], n < 13 * 1024 + 7 ? 'x' : '\0');
+    }
+    ASSERT_TRUE(volume.truncate(node, 3).ok());
+    ASSERT_TRUE(volume.truncate(node, 4097).ok());
+    ASSERT_EQ(volume.read(node, 0, readback.data(), 4097).value(), 4097UL);
+    for (unsigned n = 0; n < 4097; ++n) {
+        ASSERT_EQ(readback[n], n < 3 ? 'x' : '\0');
+    }
+    ASSERT_TRUE(volume.sync());
+    ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-abilities-resize.img", disk.image()));
+    ASSERT_TRUE(volume.truncate(node, 0).ok());
+    ASSERT_TRUE(volume.sync());
+    ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-abilities-resize-empty.img", disk.image()));
+}
+
+TEST("ext2 abilities: nofollow stats a link while intermediate links still resolve") {
+    const auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    cinux::test::ImageDisk    disk(bake.image);
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache);
+    ASSERT_TRUE(volume.mount().ok());
+    const auto node = volume.lookup_nofollow("anchors/absolute");
+    ASSERT_TRUE(node.ok());
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(volume.stat(node.value(), stat).ok());
+    ASSERT_EQ(stat.mode & 0170000, 0120000);
+    volume.release(node.value());
+}
+
+TEST("ext2 abilities: relatime updates access only when stale and stat reports three times") {
+    const auto&               bake = baked();
+    cinux::test::ImageDisk    disk(bake.image);
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache, directory_clock);
+    ASSERT_TRUE(volume.mount().ok());
+    g_directory_clock = frozen_clock();
+    const auto node   = volume.make_file("relatime").value();
+    ASSERT_TRUE(volume.write(node, 0, "a", 1).ok());
+    const auto modified = g_directory_clock;
+    g_directory_clock += 5;
+    char byte;
+    ASSERT_EQ(volume.read(node, 0, &byte, 1).value(), 1UL);
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(volume.stat(node, stat).ok());
+    ASSERT_EQ(stat.atime, modified + 5);
+    ASSERT_EQ(stat.mtime, modified);
+    ASSERT_EQ(stat.ctime, modified);
+    g_directory_clock += 5;
+    ASSERT_EQ(volume.read(node, 0, &byte, 1).value(), 1UL);
+    ASSERT_TRUE(volume.stat(node, stat).ok());
+    ASSERT_EQ(stat.atime, modified + 5);
+    g_directory_clock += 86400;
+    ASSERT_EQ(volume.read(node, 0, &byte, 1).value(), 1UL);
+    ASSERT_TRUE(volume.stat(node, stat).ok());
+    ASSERT_EQ(stat.atime, g_directory_clock);
+    ASSERT_TRUE(volume.sync());
+    ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-abilities-relatime.img", disk.image()));
+}
+
+TEST("ext2 abilities: directory rename moves children and dotdot and refuses cycles") {
+    const auto&               bake = baked();
+    cinux::test::ImageDisk    disk(bake.image);
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache cache(queue, 8);
+    cinux::fs::ext2::Ext2     volume(cache, frozen_clock);
+    ASSERT_TRUE(volume.mount().ok());
+    ASSERT_TRUE(volume.make_dir("from").ok());
+    ASSERT_TRUE(volume.make_dir("to").ok());
+    ASSERT_TRUE(volume.make_dir("from/child").ok());
+    const auto file = volume.make_file("from/child/data").value();
+    ASSERT_TRUE(volume.write(file, 0, "payload", 7).ok());
+    ASSERT_TRUE(volume.rename("from/child", "to/moved").ok());
+    ASSERT_FALSE(volume.lookup("from/child").ok());
+    ASSERT_EQ(volume.lookup("to/moved/data").value().ino, file.ino);
+    ASSERT_EQ(volume.lookup("to/moved/..").value().ino, volume.lookup("to").value().ino);
+    ASSERT_FALSE(volume.rename("to", "to/moved/cycle").ok());
+    ASSERT_TRUE(volume.make_dir("from/empty").ok());
+    ASSERT_TRUE(volume.rename("to/moved", "from/empty").ok());
+    ASSERT_EQ(volume.lookup("from/empty/data").value().ino, file.ino);
+    ASSERT_TRUE(volume.make_dir("from/another").ok());
+    ASSERT_FALSE(volume.rename("from/another", "from/empty").ok());
+    ASSERT_TRUE(volume.rename("from/another", "from/renamed").ok());
+    ASSERT_TRUE(volume.sync());
+    ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-abilities-directory-rename.img", disk.image()));
 }

@@ -7,6 +7,7 @@
 #include "kernel/mm/address_space.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/vma.hpp"
+#include "kernel/proc/credentials.hpp"
 
 namespace cinux::loader {
 
@@ -33,6 +34,10 @@ base::Result<EntryFacts> LoadInterpreter(const char* path, const mm::AddressSpac
     if (kView.value().ops->stat == nullptr ||
         !kView.value().ops->stat(kView.value().self, kNode.value(), probed).ok()) {
         return base::KernelError::kIOError;
+    }
+    if (kNode.value().type != fs::InodeType::kFile ||
+        !fs::Allows(probed.mode, probed.uid, probed.gid, proc::CurrentCredentials(), 1)) {
+        return base::KernelError::kPermissionDenied;
     }
     const LoadWorld kWorld{
         .space         = space,

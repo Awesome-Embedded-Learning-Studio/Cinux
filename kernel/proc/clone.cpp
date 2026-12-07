@@ -22,6 +22,7 @@ Task* BuildCloneChild(unsigned long long frame_address, const ClonePlan& plan) {
         return nullptr;
     }
     if ((plan.flags & syscall::kCloneVm) != 0) {
+        kBorn->signal_stack = {};
         kBorn->space     = kParent->space;
         kBorn->vmas      = kParent->vmas;
         kBorn->user_root = kParent->user_root;

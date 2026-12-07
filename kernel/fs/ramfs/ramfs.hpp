@@ -61,16 +61,26 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
+    /// Resolve under the tree lock using one credential snapshot.
+    base::Result<FsNode> lookup_access_at(FsNode base, std::string_view path,
+                                          const Credentials& credentials, unsigned mask,
+                                          bool follow);
+    [[nodiscard]] base::Result<FsNode> lookup_access(std::string_view   path,
+                                                     const Credentials& credentials, unsigned mask,
+                                                     bool follow);
+    /// Change permission bits after checking inode ownership.
+    base::Result<void>                 chmod(FsNode node, unsigned mode);
     [[nodiscard]] base::Result<FsNode> lookup(std::string_view path);
     /// Resolve and pin a node before releasing the tree lock.
     [[nodiscard]] base::Result<FsNode> lookup_held(std::string_view path);
     /// Create and pin a node before releasing the tree lock.
-    [[nodiscard]] base::Result<FsNode> make_file_held(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_file_held(std::string_view path, unsigned mode = 0644);
 
     /** @brief Resolves a relative path against one held directory node. */
     [[nodiscard]] base::Result<FsNode> lookup_at(FsNode base, std::string_view rest);
     /** @brief Creates one file directly under one held directory node. */
-    [[nodiscard]] base::Result<FsNode> make_file_at(FsNode base, std::string_view name);
+    [[nodiscard]] base::Result<FsNode> make_file_at(FsNode base, std::string_view name,
+                                                    unsigned mode = 0644);
 
     /**
      * @brief         Creates a file at a mount-relative path.
@@ -83,7 +93,7 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
-    [[nodiscard]] base::Result<FsNode> make_file(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_file(std::string_view path, unsigned mode = 0644);
 
     /**
      * @brief         Creates a directory at a mount-relative path.
@@ -94,7 +104,7 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
-    [[nodiscard]] base::Result<FsNode> make_dir(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_dir(std::string_view path, unsigned mode = 0755);
 
     /**
      * @brief         Removes a file, or a directory that holds nothing.
@@ -156,7 +166,7 @@ public:
      * @param[in] node Regular file handle.
      * @return Success or a backend error.
      */
-    [[nodiscard]] base::Result<void>          truncate(FsNode node);
+    [[nodiscard]] base::Result<void>          truncate(FsNode node, unsigned long length = 0);
 
     /**
      * @brief         Hands out one directory entry by ordinal.

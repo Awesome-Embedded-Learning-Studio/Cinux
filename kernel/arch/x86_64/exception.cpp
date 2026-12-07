@@ -224,4 +224,12 @@ unsigned long long TakeRecoveredVector() {
     return kVector;
 }
 
+bool DisarmRecoverableFault() {
+    FaultSeats& seats    = FaultSeats::self();
+    const bool  kPending = seats.recovery.armed;
+    seats.recovery       = FaultSeats::RecoveryPlan{};
+    seats.recovered      = FaultSeats::kNoFaultRecovered;
+    return kPending;
+}
+
 }  // namespace cinux::arch::isr

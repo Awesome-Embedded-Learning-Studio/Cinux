@@ -86,37 +86,32 @@ bool scatter_records(unsigned long long array, unsigned long count, const unsign
 
 }  // namespace
 
-unsigned short PollOpen(const fs::OpenFile* file, unsigned int events) {
-    unsigned short counter_ready = 0;
-    if (PollEventCounter(file, events, counter_ready)) {
-        return counter_ready;
+bool PollOpenState(const fs::OpenFile* file, unsigned int events, fs::PollState& state) {
+    if (PollEventCounter(file, events, state.ready, &state.input, &state.output)) {
+        return true;
     }
     if (file->ops == net::SocketOps()) {
-        return static_cast<net::Socket*>(file->backend)
-            ->poll_events(static_cast<unsigned short>(events));
+        state = static_cast<net::Socket*>(file->backend)->poll_state(events);
+        return true;
     }
-    if (file->ops != fs::PipeOps()) {
-        unsigned int answer = events & (kPollIn | kPollOut);
-        if ((answer & kPollIn) != 0U && !file->ops->readable(file->backend, file->node)) {
-            answer &= ~kPollIn;
-        }
-        return static_cast<unsigned short>(answer);
+    if (file->ops == fs::PipeOps()) {
+        state =
+            static_cast<fs::Pipe*>(file->backend)->poll_state(events, file->node.opaque != nullptr);
+        return true;
     }
-    const auto* const kPipe = static_cast<fs::Pipe*>(file->backend);
-    if (file->node.opaque == nullptr) {
-        unsigned int answer = 0;
-        if ((events & kPollIn) != 0U && kPipe->has_bytes()) {
-            answer |= kPollIn;
-        }
-        if (kPipe->writers_gone()) {
-            answer |= kPollHup;
-        }
-        return static_cast<unsigned short>(answer);
+    return false;
+}
+
+unsigned short PollOpen(const fs::OpenFile* file, unsigned int events) {
+    fs::PollState state{};
+    if (PollOpenState(file, events, state)) {
+        return state.ready;
     }
-    if ((events & kPollOut) != 0U && kPipe->has_room()) {
-        return static_cast<unsigned short>(kPollOut);
+    unsigned int answer = events & (kPollIn | kPollOut);
+    if ((answer & kPollIn) != 0U && !file->ops->readable(file->backend, file->node)) {
+        answer &= ~kPollIn;
     }
-    return 0;
+    return static_cast<unsigned short>(answer);
 }
 
 long long HandlePpoll(const SyscallFrame& frame) {

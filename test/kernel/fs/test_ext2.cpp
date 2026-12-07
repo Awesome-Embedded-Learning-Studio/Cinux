@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "cinux/memory.hpp"
+#include "cinux/own.hpp"
 #include "framework_kernel.hpp"
 #include "kernel/drivers/ahci/ahci.hpp"
 #include "kernel/drivers/block/block_cache.hpp"
@@ -180,6 +181,62 @@ TEST("ext2: a written file reads back and unlinks") {
     const auto kGone = volume.unlink("ktest-written.txt");
     ASSERT_TRUE(kGone.ok());
     ASSERT_TRUE(!volume.lookup("ktest-written.txt").ok());
+}
+
+namespace {
+
+/// Everything one synced round trip needs: the queue a fresh cache reads
+/// through, the table that flushes, and the volume being written.
+struct SyncCase {
+    cinux::driver::BlockQueue& queue;
+    cinux::fs::Vfs&            vfs;
+    cinux::fs::ext2::Ext2&     volume;
+    cinux::fs::FsNode          node;
+};
+
+/// Reads the file's first byte back through a cache that has never seen
+/// the write, so the answer can only come from the device.
+bool fresh_cache_reads_byte(cinux::driver::BlockQueue& queue, uint8_t expected) {
+    cinux::driver::BlockCache               fresh(queue, 8);
+    // One volume carries 8 KiB of group descriptors inline. Two of them
+    // on the 16 KiB kernel stack overran it into .bss, so a second volume
+    // lives on the heap.
+    cinux::base::Own<cinux::fs::ext2::Ext2> remounted(new cinux::fs::ext2::Ext2(fresh));
+    if (!remounted.holds() || !remounted->mount().ok()) {
+        return false;
+    }
+    const auto kOnDisk = remounted->lookup("ktest-synced.txt");
+    uint8_t    stored  = 0;
+    return kOnDisk.ok() && remounted->read(kOnDisk.value(), 0, &stored, sizeof(stored)).ok() &&
+           stored == expected;
+}
+
+/// Writes one byte, flushes through the mount table, then reads the byte
+/// back through a fresh cache.
+bool synced_byte_reaches_the_device(const SyncCase& kase, uint8_t value) {
+    if (!kase.volume.write(kase.node, 0, &value, sizeof(value)).ok() || !kase.vfs.sync_all()) {
+        return false;
+    }
+    return fresh_cache_reads_byte(kase.queue, value);
+}
+
+}  // namespace
+
+TEST("ext2: VFS sync flushes dirty data to the device") {
+    cinux::driver::BlockQueue               queue(cinux::driver::Ahci::self());
+    cinux::driver::BlockCache               cache(queue, 8);
+    cinux::fs::Vfs                          vfs;
+    // The volume lives on the heap for the reason the helper above gives.
+    cinux::base::Own<cinux::fs::ext2::Ext2> volume(new cinux::fs::ext2::Ext2(cache));
+    ASSERT_TRUE(volume.holds());
+    ASSERT_TRUE(volume->mount().ok());
+    ASSERT_TRUE(vfs.mount("/", *volume).ok());
+    const auto kNode = volume->make_file("ktest-synced.txt");
+    ASSERT_TRUE(kNode.ok());
+    const SyncCase kCase{.queue = queue, .vfs = vfs, .volume = *volume, .node = kNode.value()};
+    for (uint8_t value = 1; value <= 3; ++value) {
+        ASSERT_TRUE(synced_byte_reaches_the_device(kCase, value));
+    }
 }
 
 TEST("ext2: a made directory lists and empties") {

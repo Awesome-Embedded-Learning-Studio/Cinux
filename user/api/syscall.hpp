@@ -345,20 +345,6 @@ inline long long Getppid() {
 }
 
 /**
- * @brief         wait4(pid, status): block for one child, then retire it.
- * @param[in]     pid    The child's pid, or -1 for any child.
- * @param[out]    where  Receives the child's raw exit code; null skips.
- * @return        The reaped child's pid, or a negative errno.
- * @since         0.3.0
- */
-// NOLINTNEXTLINE(misc-const-correctness) the kernel writes the code via the syscall
-inline long long Wait4(long long pid, int* where) {
-    return Syscall3(static_cast<unsigned long long>(cinux::syscall::SyscallNr::kWait4),
-                    static_cast<unsigned long long>(pid),
-                    reinterpret_cast<unsigned long long>(where), 0);
-}
-
-/**
  * @brief         Issue one syscall with four arguments.
  * @param[in]     number   Syscall number.
  * @param[in]     arg1     First argument.
@@ -373,6 +359,20 @@ inline long long Syscall4(unsigned long long number, unsigned long long arg1,
                           unsigned long long arg2, unsigned long long arg3,
                           unsigned long long arg4) {
     return cinux::arch::abi::CallKernel4(number, arg1, arg2, arg3, arg4);
+}
+
+/**
+ * @brief         wait4(pid, status): block for one child, then retire it.
+ * @param[in]     pid    The child's pid, or -1 for any child.
+ * @param[out]    where  Receives the child's raw exit code; null skips.
+ * @return        The reaped child's pid, or a negative errno.
+ * @since         0.3.0
+ */
+// NOLINTNEXTLINE(misc-const-correctness) the kernel writes the code via the syscall
+inline long long Wait4(long long pid, int* where) {
+    return Syscall4(static_cast<unsigned long long>(cinux::syscall::SyscallNr::kWait4),
+                    static_cast<unsigned long long>(pid),
+                    reinterpret_cast<unsigned long long>(where), 0, 0);
 }
 
 /**

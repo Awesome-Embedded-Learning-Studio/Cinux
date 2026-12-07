@@ -100,10 +100,66 @@ bool handler_word_ok(Word handler) {
  */
 bool in_stack_window(Word start, Word bytes) {
     const proc::Task* const kSelf = CurrentTask();
-    return kSelf != nullptr && kSelf->vmas.holds() && kSelf->vmas->stack_contains(start, bytes);
+    return kSelf != nullptr && kSelf->vmas.holds() &&
+           (kSelf->vmas->stack_contains(start, bytes) ||
+            (bytes != 0 && start + bytes >= start && proc::OnSignalStack(*kSelf, start) &&
+             proc::OnSignalStack(*kSelf, start + bytes - 1)));
 }
 
 }  // namespace
+
+long long HandleSigaltstack(const SyscallFrame& frame) {
+    auto&              self        = *CurrentTask();
+    constexpr unsigned width       = arch::abi::kIovecBaseBytes;
+    constexpr unsigned bytes       = width == 8 ? 24 : 12;
+    constexpr unsigned size_offset = width == 8 ? 16 : 8;
+    const bool         active      = proc::OnSignalStack(self, frame.user_rsp);
+    unsigned char      input[bytes]{};
+    unsigned long long pointer = 0, size = 0;
+    unsigned           flags = 0;
+    if (frame.rdi != 0) {
+        if (!uaccess::CopyFromUser(input, frame.rdi, bytes)) {
+            return -kEfault;
+        }
+        for (unsigned n = 0; n < width; ++n) {
+            pointer |= static_cast<unsigned long long>(input[n]) << (8 * n);
+            size |= static_cast<unsigned long long>(input[size_offset + n]) << (8 * n);
+        }
+        for (unsigned n = 0; n < 4; ++n) {
+            flags |= unsigned(input[width + n]) << (8 * n);
+        }
+        if (active) {
+            return -kEperm;
+        }
+        if (flags != 0 && flags != 2) {
+            return -kEinval;
+        }
+        if (flags != 2) {
+            if (size < 2048) {
+                return -kEnomem;
+            }
+            if (pointer == 0 || pointer >= kUserAddressLimit ||
+                size > kUserAddressLimit - pointer) {
+                return -kEinval;
+            }
+        }
+    }
+    if (frame.rsi != 0) {
+        unsigned char output[bytes]{};
+        for (unsigned n = 0; n < width; ++n) {
+            output[n] = static_cast<unsigned char>(self.signal_stack.pointer >> (8 * n));
+            output[size_offset + n] = static_cast<unsigned char>(self.signal_stack.size >> (8 * n));
+        }
+        output[width] = self.signal_stack.size == 0 ? 2 : active ? 1 : 0;
+        if (!uaccess::CopyToUser(frame.rsi, output, bytes)) {
+            return -kEfault;
+        }
+    }
+    if (frame.rdi != 0) {
+        self.signal_stack = flags == 2 ? proc::SignalStack{} : proc::SignalStack{pointer, size};
+    }
+    return 0;
+}
 
 long long HandleRtSigpending(const SyscallFrame& frame) {
     if (frame.rsi != sizeof(SigSet)) {
@@ -232,6 +288,48 @@ long long HandleRtSigreturn(const SyscallFrame& frame) {
         proc::Scheduler::self().exit_current(kSigSegv);
         return 0;
     }
+    if ((image.reserved & kSaSiginfo) != 0) {
+        const auto& regs  = image.context.registers;
+        image.r8          = regs[0];
+        image.r9          = regs[1];
+        image.r10         = regs[2];
+        image.r12         = regs[4];
+        image.r13         = regs[5];
+        image.r14         = regs[6];
+        image.r15         = regs[7];
+        image.rdi         = regs[8];
+        image.rsi         = regs[9];
+        image.rbp         = regs[10];
+        image.rbx         = regs[11];
+        image.rdx         = regs[12];
+        image.rax         = regs[13];
+        image.user_rsp    = regs[15];
+        image.rcx         = regs[16];
+        image.r11         = regs[17];
+        image.old_blocked = SigSet{image.context.mask[0]};
+    }
+    if (image.context.fpstate != 0 &&
+        !uaccess::CopyFromUser(&image.fpu, image.context.fpstate, sizeof(image.fpu))) {
+        proc::Scheduler::self().exit_current(kSigSegv);
+        return 0;
+    }
+    // FXSAVE's MXCSR low word has only 16 architectural bits. Never
+    // feed untrusted reserved bits into FXRSTOR in the kernel return gate.
+    const auto  mxcsr = static_cast<unsigned int>(image.fpu.words[3]);
+    const auto& alt   = image.context;
+    if (image.user_rsp >= kUserAddressLimit || image.rcx >= kUserAddressLimit ||
+        (mxcsr & 0xFFFF0000U) != 0 ||
+        ((alt.stack_flags & 2) == 0 && (alt.stack_pointer == 0 || alt.stack_size < 2048 ||
+                                        alt.stack_pointer >= kUserAddressLimit ||
+                                        alt.stack_size > kUserAddressLimit - alt.stack_pointer))) {
+        proc::Scheduler::self().exit_current(kSigSegv);
+        return 0;
+    }
+    image.r11                       = (image.r11 & 0x254DD5ULL) | 0x202ULL;
+    CurrentTask()->entry_fpu        = image.fpu;
+    CurrentTask()->signal_stack     = (alt.stack_flags & 2) != 0
+                                          ? proc::SignalStack{}
+                                          : proc::SignalStack{alt.stack_pointer, alt.stack_size};
     auto& mutable_frame             = const_cast<SyscallFrame&>(frame);
     mutable_frame.user_rsp          = image.user_rsp;
     mutable_frame.rcx               = image.rcx;
@@ -249,7 +347,7 @@ long long HandleRtSigreturn(const SyscallFrame& frame) {
     mutable_frame.r13               = image.r13;
     mutable_frame.r14               = image.r14;
     mutable_frame.r15               = image.r15;
-    CurrentTask()->signals->blocked = image.old_blocked;
+    CurrentTask()->signals->blocked = MaskableSignals(image.old_blocked);
     return static_cast<long long>(image.rax);
 #endif
 }

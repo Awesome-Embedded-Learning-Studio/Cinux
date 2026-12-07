@@ -25,6 +25,10 @@ namespace cinux::time {
 using cinux::base::operator""_Hz;
 
 /// Heartbeat rate the kernel asks its tick backend for.
-inline constexpr cinux::base::Hertz kTickHz = 100_Hz;
+inline constexpr cinux::base::Hertz kTickHz = 1000_Hz;
+
+/// Nanoseconds credited by one interrupt when no finer clock is present.
+inline constexpr unsigned long long kTickNanoseconds = 1'000'000'000ULL / kTickHz.value;
+static_assert(kTickHz.value != 0 && 1'000'000'000ULL % kTickHz.value == 0);
 
 }  // namespace cinux::time

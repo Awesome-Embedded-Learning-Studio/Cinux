@@ -10,44 +10,43 @@
  * @copyright Copyright (c) 2026
  */
 
+#include "kernel/arch/armv7/cow_repair.hpp"
+#include "kernel/arch/armv7/fdt.hpp"
+#include "kernel/arch/armv7/firmware.hpp"
+#include "kernel/arch/armv7/gic.hpp"
+#include "kernel/arch/armv7/instructions.hpp"
+#include "kernel/arch/armv7/lcdif.hpp"
+#include "kernel/arch/armv7/mmu.hpp"
+#include "kernel/arch/armv7/per_cpu.hpp"
+#include "kernel/arch/armv7/selfcheck.hpp"
+#include "kernel/arch/armv7/task_switch.hpp"
+#include "kernel/arch/armv7/timer.hpp"
+#include "kernel/arch/armv7/uart.hpp"
+#include "kernel/arch/armv7/user_fs.hpp"
 #include "kernel/arch/cpuid.hpp"
+#include "kernel/arch/page.hpp"
 #include "kernel/arch/page_walk.hpp"
-#include "kernel/mm/layout.hpp"
+#include "kernel/boot/boot_info.hpp"
+#include "kernel/boot/print.hpp"
+#include "kernel/drivers/usb/ehci.hpp"
+#include "kernel/drivers/usb/hcd.hpp"
+#include "kernel/drivers/usb/usb_keyboard.hpp"
+#include "kernel/drivers/usdhc/usdhc.hpp"
+#include "kernel/init/init_thread.hpp"
 #include "kernel/mm/heap_runtime.hpp"
+#include "kernel/mm/layout.hpp"
+#include "kernel/mm/pmm.hpp"
+#include "kernel/mm/vmm.hpp"
 #include "kernel/platform/bus.hpp"
 #include "kernel/platform/clock.hpp"
 #include "kernel/platform/firmware.hpp"
 #include "kernel/platform/interrupt.hpp"
 #include "kernel/platform/io.hpp"
 #include "kernel/platform/ps2.hpp"
-#include "kernel/mm/vmm.hpp"
-#include "kernel/arch/armv7/fdt.hpp"
-#include "kernel/arch/armv7/firmware.hpp"
-#include "kernel/arch/armv7/lcdif.hpp"
-#include "kernel/drivers/usb/ehci.hpp"
-#include "kernel/arch/armv7/per_cpu.hpp"
-#include "kernel/arch/armv7/selfcheck.hpp"
-#include "kernel/arch/armv7/task_switch.hpp"
-#include "kernel/boot/boot_info.hpp"
-#include "kernel/boot/print.hpp"
-#include "kernel/mm/pmm.hpp"
-#include "kernel/arch/armv7/uart.hpp"
-#include "kernel/arch/armv7/user_fs.hpp"
-#include "kernel/arch/armv7/timer.hpp"
-#include "kernel/arch/armv7/cow_repair.hpp"
-#include "kernel/init/init_thread.hpp"
 #include "kernel/proc/fault_resolve.hpp"
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/arch/page.hpp"
-#include "kernel/arch/armv7/gic.hpp"
-#include "kernel/arch/armv7/mmu.hpp"
-#include "kernel/arch/armv7/timer.hpp"
-#include "kernel/arch/armv7/uart.hpp"
-#include "kernel/arch/armv7/instructions.hpp"
-#include "kernel/drivers/usb/hcd.hpp"
-#include "kernel/drivers/usb/usb_keyboard.hpp"
-#include "kernel/drivers/usdhc/usdhc.hpp"
+#include "kernel/time/tick_config.hpp"
 
 extern "C" unsigned long c_seat_irq_door;
 
@@ -155,7 +154,7 @@ extern "C" [[noreturn]] void kmain() {
     // world raises them, so an early byte waits in the FIFO as before.
     cinux::armv7::UartEnableRxInterrupt();
     cinux::armv7::GicEnableInterrupt(cinux::armv7::kUart1InterruptId);
-    cinux::armv7::TimerArmAfter(cinux::armv7::TimerFrequency() / 10U);
+    cinux::armv7::TimerArmAfter(cinux::armv7::TimerFrequency() / cinux::time::kTickHz.value);
     cinux::armv7::TimerEnable();
     {
         constexpr unsigned long kDtbAddress = 0x81000000UL;

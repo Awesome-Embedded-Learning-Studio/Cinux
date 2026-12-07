@@ -111,4 +111,15 @@ bool MoveUserBytes(unsigned long long destination, unsigned long long source,
     return true;
 }
 
+bool CompareExchangeUserWord(unsigned long long address, unsigned& expected, unsigned desired) {
+    const SpaceLender lender(cinux::syscall::CurrentTask());
+    if (!ensure_paged(static_cast<unsigned long>(address), sizeof(unsigned), true)) {
+        return false;
+    }
+    auto* word = reinterpret_cast<unsigned*>(static_cast<unsigned long>(address));
+    static_cast<void>(__atomic_compare_exchange_n(word, &expected, desired, false, __ATOMIC_SEQ_CST,
+                                                  __ATOMIC_SEQ_CST));
+    return true;
+}
+
 }  // namespace cinux::arch

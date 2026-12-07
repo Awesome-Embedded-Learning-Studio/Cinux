@@ -119,16 +119,28 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
+    /// Resolve all but the final symlink and retain the returned inode.
+    [[nodiscard]] base::Result<FsNode> lookup_nofollow(std::string_view path);
+    /// Resolve relative to a directory, retaining the final symlink itself.
+    [[nodiscard]] base::Result<FsNode> lookup_at_nofollow(FsNode base, std::string_view rest);
+    /// Resolve and pin an inode after search and final-access checks.
+    base::Result<FsNode> lookup_access_at(FsNode base, std::string_view path,
+                                          const Credentials& credentials, unsigned mask,
+                                          bool follow);
+    [[nodiscard]] base::Result<FsNode> lookup_access(std::string_view   path,
+                                                     const Credentials& credentials, unsigned mask,
+                                                     bool follow);
     [[nodiscard]] base::Result<FsNode> lookup(std::string_view path);
     /// Resolve and pin the inode in the same volume critical section.
     [[nodiscard]] base::Result<FsNode> lookup_held(std::string_view path);
     /// Create and pin a new inode before releasing the volume critical section.
-    [[nodiscard]] base::Result<FsNode> make_file_held(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_file_held(std::string_view path, unsigned mode = 0644);
 
     /** @brief Resolves a relative path against one held directory node. */
     [[nodiscard]] base::Result<FsNode> lookup_at(FsNode base, std::string_view rest);
     /** @brief Creates one file directly under one held directory node. */
-    [[nodiscard]] base::Result<FsNode> make_file_at(FsNode base, std::string_view name);
+    [[nodiscard]] base::Result<FsNode> make_file_at(FsNode base, std::string_view name,
+                                                    unsigned mode = 0644);
 
     /**
      * @brief         Creates a file at a mount-relative path.
@@ -142,7 +154,7 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
-    [[nodiscard]] base::Result<FsNode> make_file(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_file(std::string_view path, unsigned mode = 0644);
 
     /**
      * @brief         Creates a directory at a mount-relative path.
@@ -154,7 +166,7 @@ public:
      * @since         0.1.0
      * @ingroup       kernel_fs
      */
-    [[nodiscard]] base::Result<FsNode> make_dir(std::string_view path);
+    [[nodiscard]] base::Result<FsNode> make_dir(std::string_view path, unsigned mode = 0755);
 
     /**
      * @brief         Removes a file, or a directory that holds nothing
@@ -222,7 +234,7 @@ public:
      * @param[in] node Regular file handle.
      * @return Success or a backend error.
      */
-    [[nodiscard]] base::Result<void>          truncate(FsNode node);
+    [[nodiscard]] base::Result<void>          truncate(FsNode node, unsigned long length = 0);
 
     /**
      * @brief         Hands out one directory entry by ordinal.
@@ -257,8 +269,8 @@ public:
     /**
      * @brief   Keeps a node alive for an open descriptor.
      * @param[in] node   Handle from lookup.
-     * @note    Nothing to pin: the volume holds every inode in its
-     *          tables, and freeing returns the number to the bitmap.
+     * @note    Pins the inode number against reuse after unlink until
+     *          its final release has been reaped by sync.
      * @since   0.1.0
      * @ingroup kernel_fs
      */
@@ -267,7 +279,9 @@ public:
     /**
      * @brief   Releases an open descriptor's reference to a node.
      * @param[in] node   Handle from lookup.
-     * @note    Nothing to unpin; the unlink path frees eagerly.
+     * @note    The final release queues reclamation for sync. Release
+     *          can run under descriptor-table spinlocks, so it only
+     *          updates the hold count and never waits for disk I/O.
      * @since   0.1.0
      * @ingroup kernel_fs
      */
@@ -312,25 +326,46 @@ public:
     [[nodiscard]] base::Result<void> chmod(FsNode node, unsigned int mode);
 
 private:
+    static std::uint32_t inode_uid(const Inode& inode) {
+        return inode.i_uid | (std::uint32_t(inode.i_osd2[4]) << 16) |
+               (std::uint32_t(inode.i_osd2[5]) << 24);
+    }
+    static std::uint32_t inode_gid(const Inode& inode) {
+        return inode.i_gid | (std::uint32_t(inode.i_osd2[6]) << 16) |
+               (std::uint32_t(inode.i_osd2[7]) << 24);
+    }
+    static void set_owner(Inode& inode, std::uint32_t uid, std::uint32_t gid) {
+        inode.i_uid     = static_cast<std::uint16_t>(uid);
+        inode.i_gid     = static_cast<std::uint16_t>(gid);
+        inode.i_osd2[4] = static_cast<std::uint8_t>(uid >> 16);
+        inode.i_osd2[5] = static_cast<std::uint8_t>(uid >> 24);
+        inode.i_osd2[6] = static_cast<std::uint8_t>(gid >> 16);
+        inode.i_osd2[7] = static_cast<std::uint8_t>(gid >> 24);
+    }
+    static bool inode_allows(const Inode& inode, const Credentials& credentials, unsigned mask) {
+        return Allows(inode.i_mode, inode_uid(inode), inode_gid(inode), credentials, mask);
+    }
+
     [[nodiscard]] base::Result<void>          unlink_locked(std::string_view path);
     [[nodiscard]] base::Result<unsigned long> write_locked(FsNode node, unsigned long offset,
                                                            const void* source, unsigned long count);
 
     base::Result<Inode> read_child(const Inode& parent, std::string_view name, unsigned long& ino);
-    [[nodiscard]] base::Result<FsNode> walk_from(unsigned long start_ino, char* pending);
+    [[nodiscard]] base::Result<FsNode> walk_from(unsigned long start_ino, char* pending,
+                                                 bool               follow      = true,
+                                                 const Credentials* credentials = nullptr);
     /// One walk's redirect inputs: where the walk stands and who links.
     struct LinkSpot {
         std::string_view walked;
         std::string_view part;
         std::string_view rest;
         char*            pending;
-        unsigned long    start_ino;
     };
     /// Expands one symlink on the walk, refusing absolute targets.
     [[nodiscard]] base::Result<bool> redirect_through_link(const LinkSpot& spot, const Inode& link,
                                                            unsigned long ino);
     [[nodiscard]] base::Result<FsNode> seat_new_file(unsigned long    parent_ino,
-                                                     std::string_view leaf);
+                                                     std::string_view leaf, unsigned mode);
     struct SymlinkPlan;
     base::Result<void> expand_symlink(const Inode& inode, unsigned long ino,
                                       const SymlinkPlan& plan);
@@ -399,6 +434,9 @@ private:
                                          std::uint16_t value);
 
     [[nodiscard]] bool adjust_free_blocks(unsigned long group, long delta);
+    /// @brief Updates a directory's modification and change times.
+    /// @return Whether its inode was read and written successfully.
+    [[nodiscard]] bool touch_directory(unsigned long ino);
     [[nodiscard]] bool adjust_free_inodes(unsigned long group, long delta);
     [[nodiscard]] bool adjust_used_dirs(unsigned long group, long delta);
 
@@ -407,6 +445,8 @@ private:
     void                                      free_block(unsigned long block);
     void                                      free_inode(unsigned long ino);
     void                                      free_data_blocks(const Inode& node);
+    bool prune_blocks(std::uint32_t& block, unsigned depth, unsigned long first, unsigned long keep,
+                      Inode& inode);
     void                                      free_direct_blocks(const Inode& node);
     void                                      free_single_indirect(const Inode& node);
     void                                      free_double_indirect(const Inode& node);
@@ -472,10 +512,11 @@ private:
     InodeHold*                  held_inode(unsigned long ino);
     bool                        has_hold(unsigned long ino);
     void                        retain_locked(FsNode node);
-    base::Result<FsNode>        make_file_locked(std::string_view path);
+    base::Result<FsNode>        make_file_locked(std::string_view path, unsigned mode);
     bool                        reap_inode(unsigned long ino);
     bool                        reap_pending();
-    base::Result<FsNode>        lookup_locked(std::string_view path);
+    base::Result<FsNode>        lookup_locked(std::string_view path, bool follow = true,
+                                              const Credentials* credentials = nullptr);
     base::Result<unsigned long> read_locked(FsNode node, unsigned long offset, void* sink,
                                             unsigned long count);
     bool                        read_storage(driver::Lba first, void* sink, unsigned long bytes);
