@@ -40,23 +40,21 @@ constexpr unsigned long long kOverwrite = 0xBAD0BAD0BAD0BAD0ULL;
 std::atomic<unsigned int> g_cpu_mask{0};
 std::atomic<unsigned int> g_stage{0};
 
-/// One address space holding three ordinary writable pages. The first
-/// leaves through the reclaim path, all three lose write permission
-/// through the clone path, and the last is otherwise left alone.
-cinux::mm::AddressSpace g_world;
-unsigned long           g_unmapped  = 0;
-unsigned long           g_forked    = 0;
-unsigned long           g_control   = 0;
-unsigned long           g_protected = 0;
+/// The parent address space for the current round, owned by the test body.
+cinux::mm::AddressSpace* g_world     = nullptr;
+unsigned long            g_unmapped  = 0;
+unsigned long            g_forked    = 0;
+unsigned long            g_control   = 0;
+unsigned long            g_protected = 0;
 
-std::atomic<bool>                   g_write_landed{true};
-std::atomic<bool>                   g_read_landed{true};
-std::atomic<bool>                   g_control_answered{false};
-std::atomic<unsigned int>           g_flush_interrupts{0};
-std::atomic<bool>                   g_protected_write{true};
-std::atomic<bool>                   g_private_visible{false};
-cinux::base::Own<cinux::proc::Task> g_owner;
-cinux::mm::AddressSpace*            g_child = nullptr;
+std::atomic<bool>         g_write_landed{true};
+std::atomic<bool>         g_read_landed{true};
+std::atomic<bool>         g_control_answered{false};
+std::atomic<unsigned int> g_flush_interrupts{0};
+std::atomic<bool>         g_protected_write{true};
+std::atomic<bool>         g_private_visible{false};
+cinux::proc::Task*        g_owner = nullptr;
+cinux::mm::AddressSpace*  g_child = nullptr;
 
 bool registered(unsigned long long pid) {
     return cinux::proc::Scheduler::self().with_task(
@@ -123,7 +121,7 @@ private:
 /// in, and then probes without any switch that could reload its root.
 void hold_stale_translations() {
     const cinux::arch::IrqGuard kIrq;
-    cinux::arch::space::SwitchRoot(g_world.root());
+    cinux::arch::space::SwitchRoot(g_world->root());
     // NOLINTNEXTLINE(clang-analyzer-optin.core.FixedAddressDereference)
     const unsigned long long kLoaded = *cinux::base::PtrAt<unsigned long long>(g_unmapped);
     // NOLINTNEXTLINE(clang-analyzer-optin.core.FixedAddressDereference)
@@ -194,13 +192,13 @@ void rewrite_the_table() {
         cinux::arch::CpuRelax();
     }
     const bool kReclaimed = cinux::syscall::ReclaimUserSpan(*g_owner, g_unmapped, kPage).ok();
-    g_child               = cinux::mm::cow::CloneSharedSpace(g_world, g_owner->vmas.get());
+    g_child               = cinux::mm::cow::CloneSharedSpace(*g_world, g_owner->vmas.get());
     const bool kCloned    = g_child != nullptr;
     g_stage.store(4, std::memory_order_release);
     while (g_stage.load(std::memory_order_acquire) < 5) {
         cinux::arch::CpuRelax();
     }
-    cinux::arch::space::SwitchRoot(g_world.root());
+    cinux::arch::space::SwitchRoot(g_world->root());
     const bool kRepaired =
         cinux::mm::cow::TryResolvePageFault(g_forked, cinux::arch::isr::kFaultWasWrite);
     if (kRepaired) {
@@ -238,7 +236,7 @@ bool map_seed_page(unsigned long spot) {
     if (kFrame == cinux::base::PhysAddr{}) {
         return false;
     }
-    if (!g_world.map_user(spot, kFrame.raw, cinux::arch::page::UserLeafTerms(true, false))) {
+    if (!g_world->map_user(spot, kFrame.raw, cinux::arch::page::UserLeafTerms(true, false))) {
         cinux::mm::Pmm::self().free_page(kFrame);
         return false;
     }
@@ -256,18 +254,14 @@ bool seat_the_world() {
     g_forked    = cinux::mm::kUserNullTop + 1024_KiB;
     g_control   = cinux::mm::kUserNullTop + 1280_KiB;
     g_protected = g_control + kPage;
-    if (!g_world.init()) {
+    if (!g_world->init()) {
         return false;
     }
     if (!map_seed_page(g_unmapped) || !map_seed_page(g_forked) || !map_seed_page(g_control) ||
         !map_seed_page(g_protected)) {
         return false;
     }
-    g_owner = cinux::base::MakeOwn<cinux::proc::Task>();
-    if (!g_owner.holds()) {
-        return false;
-    }
-    g_owner->space = cinux::base::AdoptShared(g_world);
+    g_owner->space = cinux::base::AdoptShared(*g_world);
     g_owner->vmas  = cinux::base::MakeShared<cinux::mm::VmaStore>();
     if (!g_owner->vmas.holds()) {
         return false;
@@ -319,6 +313,11 @@ TEST("tlb: another processor observes mprotect, munmap, fork and COW repair") {
         g_flush_interrupts.store(0, std::memory_order_relaxed);
         g_protected_write.store(true, std::memory_order_relaxed);
         g_private_visible.store(false, std::memory_order_relaxed);
+        cinux::mm::AddressSpace world;
+        auto                    owner = cinux::base::MakeOwn<cinux::proc::Task>();
+        ASSERT_TRUE(owner.holds());
+        g_world = &world;
+        g_owner = owner.get();
         ASSERT_TRUE(seat_the_world());
 
         // The stale holder must keep its root the whole time, so no tick may
@@ -353,13 +352,15 @@ TEST("tlb: another processor observes mprotect, munmap, fork and COW repair") {
         ASSERT_TRUE(g_private_visible.load(std::memory_order_relaxed));
         ASSERT_TRUE(stale_translations_are_gone());
         ASSERT_EQ(page_hash(g_child->translate(g_forked)), expected_hash(false));
-        ASSERT_EQ(page_hash(g_world.translate(g_forked)), expected_hash(true));
+        ASSERT_EQ(page_hash(world.translate(g_forked)), expected_hash(true));
 
         g_child->teardown();
         delete g_child;
         g_child = nullptr;
-        g_owner.reset();
-        g_world.teardown();
+        g_owner = nullptr;
+        g_world = nullptr;
+        owner.reset();
+        world.teardown();
         ASSERT_EQ(ledger.free_page_count(), kBefore);
     }
     cinux::print::Println("[tlb] 32 dual-CPU rounds passed with complete parent/child page hashes");

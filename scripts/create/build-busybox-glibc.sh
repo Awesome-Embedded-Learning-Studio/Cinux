@@ -17,11 +17,20 @@ if [ -z "$source_tree" ]; then
     archive="${cache}/busybox-${version}.tar.bz2"
     mkdir -p "$cache"
     if [ ! -f "$archive" ]; then
-        curl -fL --retry 3 --output "${archive}.part" \
-            "https://busybox.net/downloads/busybox-${version}.tar.bz2"
-        mv "${archive}.part" "$archive"
+        (
+            download="$(mktemp "${archive}.XXXXXX")"
+            trap 'rm -f "$download"' EXIT
+            if ! curl -fL --connect-timeout 15 --retry 2 --output "$download" \
+                "https://sources.buildroot.net/busybox/${archive##*/}"; then
+                curl -fL --connect-timeout 15 --retry 2 --output "$download" \
+                    "https://busybox.net/downloads/${archive##*/}"
+            fi
+            printf '%s  %s\n' "$checksum" "$download" | sha256sum -c -
+            mv "$download" "$archive"
+        )
+    else
+        printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
     fi
-    printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
     if [ ! -d "${cache}/busybox-${version}" ]; then
         tar -xjf "$archive" -C "$cache"
     fi

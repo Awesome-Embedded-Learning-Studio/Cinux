@@ -76,6 +76,7 @@ done
 
 mkdir -p "${work}/etc" "${work}/root" "${work}/home/cinux" \
          "${work}/tmp" "${work}/proc" "${work}/sys" "${work}/dev"
+chmod 1777 "${work}/tmp"
 printf '%s\n' \
     '::sysinit:/bin/echo Cinux up' \
     '::once:/bin/sh /etc/init.d/desktop' \
