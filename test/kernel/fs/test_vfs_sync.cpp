@@ -101,7 +101,7 @@ bool                   g_result                    = true;
 bool                   g_partner_irq_on            = false;
 bool                   g_table_usable_during_flush = false;
 bool                   g_destroyed_when_owner_left = true;
-cinux::base::Shared<cinux::fs::MountLease> g_lease;
+cinux::base::Shared<cinux::fs::MountLease>* g_lease = nullptr;
 
 /// Puts the interrupt flag back when the scope ends, including the early
 /// return a failed ASSERT takes.
@@ -141,7 +141,7 @@ void resolving_task() {
 void unmounting_task() {
     wait_until_flushing();
     static_cast<void>(g_table.unmount("/slow"));
-    g_lease.reset();
+    g_lease->reset();
     g_destroyed_when_owner_left = g_second.destroyed;
     g_gate.post();
 }
@@ -190,19 +190,9 @@ bool sleeping_flush_outcome() {
            g_partner_irq_on;
 }
 
-bool seat_leased_sleeping_probes() {
-    g_lease = cinux::base::Shared<cinux::fs::MountLease>(new cinux::fs::MountLease{});
-    if (!g_lease.holds()) {
-        return false;
-    }
-    g_lease->backend = &g_second;
-    g_lease->destroy = [](void* backend) { static_cast<FlushProbe*>(backend)->destroyed = true; };
-    return mount_sleeping_probes(g_lease.get());
-}
-
 bool backend_outlived_the_racing_unmount() {
     return g_result && g_second.calls == 1 && g_flushing.load(std::memory_order_acquire) &&
-           !g_destroyed_when_owner_left && g_second.destroyed && !g_lease.holds();
+           !g_destroyed_when_owner_left && g_second.destroyed;
 }
 
 }  // namespace
@@ -221,11 +211,18 @@ TEST("vfs: a sleeping backend flush leaves the mount table usable") {
 
 TEST("vfs: an unmount racing a flush cannot destroy the backend mid-flush") {
     seat_probes(true);
-    ASSERT_TRUE(seat_leased_sleeping_probes());
+    auto lease = cinux::base::MakeShared<cinux::fs::MountLease>();
+    ASSERT_TRUE(lease.holds());
+    lease->backend = &g_second;
+    lease->destroy = [](void* backend) { static_cast<FlushProbe*>(backend)->destroyed = true; };
+    ASSERT_TRUE(mount_sleeping_probes(lease.get()));
 
+    g_lease = &lease;
     run_flush(unmounting_task);
+    g_lease = nullptr;
 
     ASSERT_TRUE(backend_outlived_the_racing_unmount());
+    ASSERT_FALSE(lease.holds());
     ASSERT_TRUE(g_table.resolve("/slow/file").ok());
     ASSERT_TRUE(g_table.unmount("/").ok());
 }
