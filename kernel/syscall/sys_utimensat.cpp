@@ -1,9 +1,9 @@
 #include "kernel/syscall/sys_utimensat.hpp"
 
 #include <cstdint>
-#include <cstring>
 #include <string_view>
 
+#include "cinux/memory.hpp"
 #include "kernel/arch/abi.hpp"
 #include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/proc/credentials.hpp"
@@ -22,6 +22,16 @@ std::int64_t SignedWord(const unsigned char* bytes, unsigned long size) {
         value |= static_cast<std::uint64_t>(bytes[n]) << (n * 8U);
     }
     return size == 4 ? static_cast<std::int32_t>(value) : static_cast<std::int64_t>(value);
+}
+
+/// Length of a pathname CopyUserPath already terminated inside the kernel's
+/// own buffer, so no C library strlen is needed.
+unsigned long PathLength(const char* text) {
+    unsigned long length = 0;
+    while (text[length] != '\0') {
+        ++length;
+    }
+    return length;
 }
 
 long long Apply(const fs::FsOps* ops, void* backend, fs::FsNode node, const fs::FsTimes& times) {
@@ -115,18 +125,23 @@ long long Utimensat(const SyscallFrame& frame, arch::abi::TimePairLayout layout)
     }
     // Work exclusively on the copied pathname. A second user read could
     // switch an absolute pathname to a relative one after the dirfd decision.
-    char absolute[fs::kFsPathMax]{};
+    // The kernel links no C library: copy through the byte loop, never
+    // memcpy, which a hardened toolchain turns into __memcpy_chk.
+    const std::string_view kCwd{CurrentTask()->fs_ctx->cwd};
+    const unsigned long  kPathLength = PathLength(path);
+    char                 absolute[fs::kFsPathMax]{};
     if (path[0] == '/') {
-        std::memcpy(absolute, path, std::strlen(path) + 1);
-    } else {
-        const auto cwd = std::string_view{CurrentTask()->fs_ctx->cwd};
-        const auto length = std::strlen(path);
-        if (cwd.size() + 1 + length >= sizeof(absolute)) {
+        if (kPathLength >= sizeof(absolute)) {
             return -kEnametoolong;
         }
-        std::memcpy(absolute, cwd.data(), cwd.size());
-        absolute[cwd.size()] = '/';
-        std::memcpy(absolute + cwd.size() + 1, path, length + 1);
+        base::CopyBytes(absolute, path, kPathLength + 1);
+    } else {
+        if (kCwd.size() + 1 + kPathLength >= sizeof(absolute)) {
+            return -kEnametoolong;
+        }
+        base::CopyBytes(absolute, kCwd.data(), kCwd.size());
+        absolute[kCwd.size()] = '/';
+        base::CopyBytes(absolute + kCwd.size() + 1, path, kPathLength + 1);
     }
     const auto view = fs::kernel_vfs().resolve_as(absolute, credentials);
     if (!view.ok()) {
