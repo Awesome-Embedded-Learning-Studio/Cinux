@@ -47,6 +47,17 @@ long long HandleRtSigaction(const SyscallFrame& frame);
 long long HandleRtSigprocmask(const SyscallFrame& frame);
 
 /**
+ * @brief         Replace the blocked set for the length of one wait.
+ * @param[in]     frame   rdi the temporary mask, rsi the sigset size.
+ * @return        -EINTR after an eligible signal, or a negative errno
+ *                for invalid arguments. Delivery uses the temporary
+ *                mask and saves the original mask for sigreturn.
+ * @since         0.5.0
+ * @ingroup       kernel_syscall
+ */
+long long HandleRtSigsuspend(const SyscallFrame& frame);
+
+/**
  * @brief         The trampoline's way home: restore what delivery saved.
  * @param[in,out] frame   user_rsp names the slot holding the context
  *                        address; the sixteen saved words flow back

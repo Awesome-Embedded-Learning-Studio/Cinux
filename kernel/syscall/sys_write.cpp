@@ -5,6 +5,7 @@
 #include "cinux/shared.hpp"
 #include "kernel/fs/file_table.hpp"
 #include "kernel/fs/open_file.hpp"
+#include "kernel/fs/pipe.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/signals.hpp"
@@ -27,23 +28,16 @@ bool                          regular_file(unsigned long mode) {
 /// so no backend ever sees a ring-3 address.
 constexpr unsigned long long kWriteStageBytes = 1024;
 
-using WriteFn = decltype(fs::FsOps::write);
-
-/// Offers the staged bytes once, then waits out a full counter or busy
-/// peer: only O_NONBLOCK turns a busy write into EAGAIN, and a pending
-/// signal breaks the wait.
-// NOLINTNEXTLINE(readability-function-size) the waiting loop names every exit
-long long put_until_settled(fs::OpenFile& file, WriteFn write, const unsigned char* stage,
-                            unsigned long chunk, bool append) {
+/// Retries a busy backend without parking inside it, so a pending signal
+/// breaks the wait and the backend can report when the last reader leaves.
+long long put_until_settled(const fs::OpenFile& file, const auto& attempt) {
     for (;;) {
-        const auto kPut = append
-                              ? file.ops->append(file.backend, file.node, file.offset, stage, chunk)
-                              : write(file.backend, file.node, file.offset, stage, chunk);
+        const auto kPut = attempt();
         if (kPut.ok()) {
-            if (!append) {
-                file.offset += kPut.value();
-            }
             return static_cast<long long>(kPut.value());
+        }
+        if (kPut.error() == base::KernelError::kBrokenPipe) {
+            proc::SendSignal(*CurrentTask(), kSigPipe);
         }
         if (kPut.error() != base::KernelError::kWouldBlock ||
             (file.status_flags & kOpenNonblock) != 0) {
@@ -56,10 +50,17 @@ long long put_until_settled(fs::OpenFile& file, WriteFn write, const unsigned ch
     }
 }
 
-}  // namespace
+long long write_atomic_pipe(fs::OpenFile& file, unsigned long long source, unsigned long count) {
+    unsigned char stage[fs::kPipeBuf];
+    if (!uaccess::CopyFromUser(stage, source, count)) {
+        return -kEfault;
+    }
+    auto* const kPipe = static_cast<fs::Pipe*>(file.backend);
+    return put_until_settled(file, [&] { return kPipe->try_push_atomic(stage, count); });
+}
 
-long long WriteRun(unsigned long long descriptor, unsigned long long source,
-                   unsigned long long count) {
+long long write_run(unsigned long long descriptor, unsigned long long source,
+                    unsigned long long count, bool atomic_small_pipe) {
     if (descriptor >= fs::kFileTableMax) {
         return -kEbadf;
     }
@@ -77,6 +78,9 @@ long long WriteRun(unsigned long long descriptor, unsigned long long source,
     if ((kFile->status_flags & kOpenAccMode) == 0) {
         return -kEbadf;
     }
+    if (atomic_small_pipe && count <= fs::kPipeBuf && kFile->ops == fs::PipeOps()) {
+        return write_atomic_pipe(*kFile, source, static_cast<unsigned long>(count));
+    }
     unsigned char stage[kWriteStageBytes];
     const auto    kChunk =
         static_cast<unsigned long>(count < kWriteStageBytes ? count : kWriteStageBytes);
@@ -92,17 +96,33 @@ long long WriteRun(unsigned long long descriptor, unsigned long long source,
         }
         append = regular_file(probed.mode);
     }
-    const bool kTryWrite =
-        (kFile->status_flags & kOpenNonblock) != 0 && kFile->ops->try_write != nullptr;
+    const bool kTryWrite = kFile->ops->try_write != nullptr;
     const auto kWrite = kTryWrite ? kFile->ops->try_write : kFile->ops->write;
     if (append && kFile->ops->append == nullptr) {
         return -kEopnotsupp;
     }
-    return put_until_settled(*kFile, kWrite, stage, kChunk, append);
+    return put_until_settled(*kFile, [&] {
+        if (append) {
+            return kFile->ops->append(kFile->backend, kFile->node, kFile->offset, stage, kChunk);
+        }
+        const auto kPut = kWrite(kFile->backend, kFile->node, kFile->offset, stage, kChunk);
+        if (kPut.ok()) {
+            kFile->offset += kPut.value();
+        }
+        return kPut;
+    });
+}
+
+}  // namespace
+
+long long WriteRun(unsigned long long descriptor, unsigned long long source,
+                   unsigned long long count) {
+    // writev supplies one segment at a time, not one whole request.
+    return write_run(descriptor, source, count, false);
 }
 
 long long HandleWrite(const SyscallFrame& frame) {
-    return WriteRun(frame.rdi, frame.rsi, frame.rdx);
+    return write_run(frame.rdi, frame.rsi, frame.rdx, true);
 }
 
 }  // namespace cinux::syscall

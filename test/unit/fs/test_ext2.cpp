@@ -627,6 +627,34 @@ TEST("ext2: fresh nodes carry the injected clock's stamp") {
     ASSERT_TRUE(probed.links == 1);
 }
 
+TEST("ext2: timestamp updates clamp signed range preserve omitted fields and persist") {
+    auto& bake = baked();
+    ASSERT_TRUE(bake.ok);
+    auto& volume = *bake.volume;
+    const auto node = volume.make_file("utimens-range").value();
+    cinux::fs::FsTimes times{.atime = -1, .mtime = 0x100000000LL,
+                             .set_atime = true, .set_mtime = true};
+    ASSERT_TRUE(volume.set_times(node, times).ok());
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(volume.stat(node, stat).ok());
+    ASSERT_EQ(stat.atime, 0ULL);
+    ASSERT_EQ(stat.mtime, 0xFFFFFFFFULL);
+    ASSERT_EQ(stat.ctime, frozen_clock());
+    times.atime = 123;
+    times.set_mtime = false;
+    ASSERT_TRUE(volume.set_times(node, times).ok());
+    ASSERT_TRUE(volume.stat(node, stat).ok());
+    ASSERT_EQ(stat.atime, 123ULL);
+    ASSERT_EQ(stat.mtime, 0xFFFFFFFFULL);
+    times.set_atime = false;
+    ASSERT_TRUE(volume.set_times(node, times).ok());
+    ASSERT_TRUE(volume.sync());
+    const auto fresh = volume.lookup("utimens-range").value();
+    ASSERT_TRUE(volume.stat(fresh, stat).ok());
+    ASSERT_EQ(stat.atime, 123ULL);
+    ASSERT_EQ(stat.mtime, 0xFFFFFFFFULL);
+}
+
 TEST("ext2: a twenty-KiB write crosses into the single-indirect table") {
     BakedVolume& bake = baked();
     ASSERT_TRUE(bake.ok);

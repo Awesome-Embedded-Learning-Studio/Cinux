@@ -183,6 +183,7 @@ add_cinux_test(syscall/syscall_face ${CMAKE_SOURCE_DIR}/kernel/net/ifaces.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_mmap.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_pread.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_positioned.cpp
+                           ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_utimensat.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_sigtimedwait.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_wait.cpp
                            ${CMAKE_SOURCE_DIR}/kernel/syscall/wait_time.cpp

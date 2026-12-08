@@ -315,7 +315,25 @@ void SendToGroup(unsigned long long pgid, int number) {
 bool HasPendingSignal(const Task& task) {
     const arch::IrqGuard kIrq;
     const auto           kGate = task.signals->gate.guard();
-    return task.signals->pending.has(~task.signals->blocked);
+    const SigSet runnable = task.signals->pending & ~task.signals->blocked;
+    for (int number = 1; number <= kSignalCount; ++number) {
+        if (!runnable.has(bit_for(number))) {
+            continue;
+        }
+        const auto handler = task.signals->actions[number - 1].handler;
+        if (handler == kSignalIgnore) {
+            continue;
+        }
+        if (handler == kSignalDefault) {
+            const auto disposition = DefaultDisposition(number);
+            if (disposition == SignalDisposition::kIgnore ||
+                disposition == SignalDisposition::kContinue) {
+                continue;
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 bool SendSignal(Task& target, int number, const PendingSignal* supplied) {

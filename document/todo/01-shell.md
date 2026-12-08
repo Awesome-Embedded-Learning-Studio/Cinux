@@ -59,7 +59,7 @@
 ### 第 8 步
 
 - [ ] **停止/继续与终端作业**（内核机制、Linux 接口，前置「生命周期与退出取消」、「可中断阻塞与重启」）：补 wait 的 stop/continue 事件与终端前台进程组行为。验收：Ctrl-Z→bg→fg、Ctrl-C 只影响前台任务，子状态只报告/回收相应次数。
-- [ ] **rt_sigsuspend 与 shell 的 wait**（内核机制、Linux 接口，前置「信号状态归属」、「可中断阻塞与重启」）：x86_64 调用号 130 未实现，BusyBox ash 的 `wait` 因此空转并刷屏。验收：`sleep 1 & wait` 返回且没有 unserved 打印，信号到达时掩码按规则切换和恢复。
+- [x] **rt_sigsuspend 与 shell 的 wait**（内核机制、Linux 接口，前置「信号状态归属」、「可中断阻塞与重启」）：实现临时信号掩码等待，修复 BusyBox ash 的后台 `wait` 空转，信号处理结束后恢复原掩码。验收：2026-12-07 通过：`sleep 1 & wait` 返回 0 且没有调用号 130 未实现打印，宿主单元测试覆盖错误参数、不可屏蔽信号和 sigreturn 恢复，参考 Linux 与 Cinux TCG 执行同一份 [信号与管道探针](../../test/guest/abilities_pipe_wait.c)，Cinux x86_64 连跑三轮，每轮重复 32 次临时掩码等待。2026-12-08 用 arm-none-eabi-GCC 重建 ARMv7 内核，QEMU 的 arm_init 通过，BusyBox 后台 wait 返回 0，ARM glibc 探针连续 32 次确认信号处理返回后恢复原掩码。
 - [ ] **目录 FD 与 *at 操作**（内核机制、Linux 接口，前置「路径解析约定」、「描述符与打开文件对象分离」、「公共路径访问检查」）：统一 openat/fstatat/renameat/unlinkat 等目录基准和符号链接 flags。验收：并发改 cwd 不改变目录 FD 定位，非法 flags 和越权访问正确失败。
 - [ ] **创建、umask 和改属性**（内核机制、Linux 接口，前置「公共路径访问检查」）：对创建、chmod/chown/链接删除使用同一授权模型。验收：umask 真影响新文件，普通用户不能改别人文件权限，失败不部分更改元数据。
 - [ ] **统一等待与取消约定**（内核机制，前置「可中断阻塞与重启」）：明确条件检查、入队、唤醒、关闭、超时和退出竞争。验收：重复竞争无丢唤醒，取消后队列无死任务，唤醒不解引用已关闭对象。
@@ -72,7 +72,10 @@
 
 ## 说明
 
-- 基线实测留下两个挂起点：`yes | head -1` 读者退出后写端不结束，`sleep 1 & wait` 因为 `rt_sigsuspend` 未实现而空转。两项都在这一级解决。
+- 2026-12-07 更新：基线留下的 `yes | head -1` 和 `sleep 1 & wait` 已在新内核上返回 0，`echo pipe | cat` 仍通过。阻塞读写信号中断、SIGPIPE 默认终止和忽略后 EPIPE，由[信号与管道探针](../../test/guest/abilities_pipe_wait.c)覆盖，TCG 连跑三轮。匿名管道的单次 write 最多 4096 字节时保持原子写入，空间不足的非阻塞写返回 EAGAIN 且不写入前缀。探针也覆盖了两个写者并发时记录不交错。FIFO 打开和 writev 整体原子写仍未完成验收，因此「管道、FIFO 与挂断」保持未勾选。
+- 2026-12-07 更新：utimensat/futimens 已实现，覆盖显式时间、NOW/OMIT、目录描述符、符号链接和权限拒绝，[时间戳探针](../../test/guest/abilities_utimensat.c)与[客体测试入口](../../test/test_abilities_utimensat.py)验证 ext2 同步后的磁盘时间。开发卷副本中的 CMake configure 已返回 0。后端精度为整秒，ext2 超范围时间限制在 0 到 UINT32_MAX，完整元数据任务其余字段仍须逐项验收。
+- 原生构建横幅定位和增量重编对象已改到架构启动文件。开发卷副本已通过官方 `test_native_build.py --configure-only`。基线探针修正了 ping 输出匹配、后台命令标记和原始 ICMP 套接字的权限断言，见[基线探针](../../test/baseline_guest.py)与[测试工具回归](../../test/test_audit_tooling.py)。四个原生脚本尚未逐一重跑，入口任务保持未勾选。
+- 已在客体串口向阻塞的前台管道发送 Ctrl-C，shell 回到提示符并能执行下一条命令。[默认忽略信号探针](../../test/guest/abilities_wait_ignored.c)覆盖 SIGCHLD 和 SIGWINCH 不会提前打断 sigsuspend 或阻塞管道读写。
 - 「ABI 行为清单逐组升级」是一条一直做下去的差异台账。每一级的新探针都并进去，通过、失败、未实现、环境不具备、范围外分开记，不按系统调用总数报兼容率。
 
 ## 通过这一级的检查

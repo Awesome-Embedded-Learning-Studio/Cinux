@@ -324,6 +324,8 @@ public:
     [[nodiscard]] base::Result<void> rename(std::string_view source, std::string_view target);
     /** @brief Update permission bits while preserving the inode type. */
     [[nodiscard]] base::Result<void> chmod(FsNode node, unsigned int mode);
+    /** @brief Check timestamp permission and update times atomically, clamping to disk range. */
+    [[nodiscard]] base::Result<void> set_times(FsNode node, const fs::FsTimes& times);
 
 private:
     static std::uint32_t inode_uid(const Inode& inode) {

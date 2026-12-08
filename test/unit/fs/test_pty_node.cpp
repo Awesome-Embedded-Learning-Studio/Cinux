@@ -161,8 +161,10 @@ void read_nonblock_body() {
     ASSERT_EQ(cinux::syscall::HandleRead(frame), 0);
     frame.rdx           = sizeof(heard);
     kOpen->status_flags = 0;
+    // A default-ignored SIGCHLD must not interrupt the read. Use a
+    // terminating signal here to exercise the EINTR path.
     kTask->signals->pending =
-        cinux::syscall::SigSet{1ULL << static_cast<unsigned int>(cinux::syscall::kSigChld - 1)};
+        cinux::syscall::SigSet{1ULL << static_cast<unsigned int>(cinux::syscall::kSigInt - 1)};
     ASSERT_EQ(cinux::syscall::HandleRead(frame), -cinux::syscall::kEintr);
     kTask->signals->pending = {};
     ASSERT_TRUE(world.files.free(1).ok());

@@ -77,6 +77,7 @@
 #include "kernel/syscall/sys_tgkill.hpp"
 #include "kernel/syscall/sys_uname.hpp"
 #include "kernel/syscall/sys_unlink.hpp"
+#include "kernel/syscall/sys_utimensat.hpp"
 #include "kernel/syscall/sys_wait.hpp"
 #include "kernel/syscall/sys_write.hpp"
 #include "kernel/syscall/sys_writev.hpp"
@@ -92,6 +93,7 @@ struct Row {
 };
 
 constexpr Row kRows[] = {
+    {.number = cinux::syscall::SyscallNr::kUtimensat, .handler = cinux::syscall::HandleUtimensat},
     {.number  = cinux::syscall::SyscallNr::kSigaltstack,
      .handler = cinux::syscall::HandleSigaltstack},
     {.number = cinux::syscall::SyscallNr::kPwrite64, .handler = cinux::syscall::HandlePwrite},
@@ -179,6 +181,7 @@ constexpr Row kRows[] = {
         .number  = cinux::syscall::SyscallNr::kRtSigreturn,
         .handler = cinux::syscall::HandleRtSigreturn,
     },
+    {.number = cinux::syscall::SyscallNr::kRtSigsuspend, .handler = cinux::syscall::HandleRtSigsuspend},
     {.number = cinux::syscall::SyscallNr::kYield, .handler = cinux::syscall::HandleYield},
     {.number = cinux::syscall::SyscallNr::kGetpid, .handler = cinux::syscall::HandleGetpid},
     {.number = cinux::syscall::SyscallNr::kClone, .handler = cinux::syscall::HandleClone},

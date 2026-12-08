@@ -635,6 +635,42 @@ base::Result<void> Ext2::chmod(FsNode node, unsigned int mode) {
                                                 : base::KernelError::kIOError;
 }
 
+base::Result<void> Ext2::set_times(FsNode node, const fs::FsTimes& times) {
+    const proc::MutexGuard kGate(write_gate_);
+    auto                   inode = read_inode(node.ino);
+    if (!inode.ok()) {
+        return inode.error();
+    }
+    if (!times.set_atime && !times.set_mtime) {
+        return {};
+    }
+    const auto credentials = proc::CurrentCredentials();
+    if (credentials.uid != 0 && credentials.uid != inode_uid(inode.value())) {
+        if (!times.now_only) {
+            return base::KernelError::kOperationNotPermitted;
+        }
+        if (!fs::Allows(inode.value().i_mode, inode_uid(inode.value()),
+                        inode_gid(inode.value()), credentials, 2)) {
+            return base::KernelError::kPermissionDenied;
+        }
+    }
+    // Legacy ext2 has no epoch-extension fields. Linux clamps at the
+    // filesystem's representable endpoints instead of wrapping modulo 2^32.
+    const auto stamp = [](std::int64_t seconds) -> std::uint32_t {
+        return seconds < 0 ? 0U : seconds > 0xFFFFFFFFLL ? 0xFFFFFFFFU
+                                                         : static_cast<std::uint32_t>(seconds);
+    };
+    if (times.set_atime) {
+        inode.value().i_atime = stamp(times.atime);
+    }
+    if (times.set_mtime) {
+        inode.value().i_mtime = stamp(times.mtime);
+    }
+    inode.value().i_ctime = now_stamp();
+    return write_inode(node.ino, inode.value()) ? base::Result<void>{}
+                                                : base::KernelError::kIOError;
+}
+
 base::Result<unsigned long> Ext2::write(FsNode node, unsigned long offset, const void* source,
                                         unsigned long count) {
     const proc::MutexGuard kGate(write_gate_);

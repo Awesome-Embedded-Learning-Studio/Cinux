@@ -107,6 +107,25 @@ struct FsStat {
 };
 
 /**
+ * @brief   The timestamps one utimensat-style call asks a backend to store.
+ * @note    The syscall layer has already resolved the caller's wishes:
+ *          omitted fields are not to be touched, "now" has been read
+ *          from the clock. Backends check ownership/write permission under
+ *          the same lock used to update the inode. Times are signed Unix
+ *          seconds, rounded down to whole seconds. Ext2 clamps to its unsigned
+ *          32-bit on-disk range, ramfs preserves the signed 64-bit bit pattern.
+ * @since   0.5.0
+ * @ingroup kernel_fs
+ */
+struct FsTimes {
+    std::int64_t atime = 0;  ///< Access time to store when set_atime.
+    std::int64_t mtime = 0;  ///< Modification time to store when set_mtime.
+    bool set_atime = false;  ///< Store atime, false leaves it.
+    bool set_mtime = false;  ///< Store mtime, false leaves it.
+    bool now_only = false;   ///< Both fields requested NOW, allows write permission.
+};
+
+/**
  * @brief   What a file-system backend must offer, checked at compile time.
  * @tparam  Fs   The backend type being checked.
  * @note    Paths arrive without a leading slash, relative to the mount
@@ -237,6 +256,8 @@ struct FsOps {
     base::Result<void> (*rename)(void* self, std::string_view source,
                                  std::string_view target)                                = nullptr;
     base::Result<void> (*chmod)(void* self, FsNode node, unsigned int mode)              = nullptr;
+    /// Store the requested timestamps; the backend stamps ctime itself.
+    base::Result<void> (*set_times)(void* self, FsNode node, const FsTimes& times)       = nullptr;
     base::Result<unsigned long> (*try_read)(void* self, FsNode node, unsigned long offset,
                                             void* sink, unsigned long count)             = nullptr;
     base::Result<unsigned long> (*try_write)(void* self, FsNode node, unsigned long offset,
@@ -356,6 +377,13 @@ template <FileSystem Fs>
                   }) {
         ops.chmod = [](void* self, FsNode node, unsigned int mode) {
             return static_cast<Fs*>(self)->chmod(node, mode);
+        };
+    }
+    if constexpr (requires(Fs& backend, FsNode node, const FsTimes& times) {
+                      backend.set_times(node, times);
+                  }) {
+        ops.set_times = [](void* self, FsNode node, const FsTimes& times) {
+            return static_cast<Fs*>(self)->set_times(node, times);
         };
     }
     ops.lookup_held = [](void* self, std::string_view path) -> base::Result<FsNode> {

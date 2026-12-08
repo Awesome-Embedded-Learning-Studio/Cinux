@@ -144,6 +144,44 @@ base::Result<unsigned long> Pipe::try_push(const void* source, unsigned long cou
     return put;
 }
 
+base::Result<unsigned long> Pipe::try_push_atomic(const void* source, unsigned long count) {
+    if (count == 0) {
+        return 0UL;
+    }
+    if (count > kPipeBuf) {
+        return base::KernelError::kInvalidArgument;
+    }
+
+    unsigned long reserved = 0;
+    {
+        const auto kGate = ring_gate_.guard();
+        if (readers_ == 0) {
+            return base::KernelError::kBrokenPipe;
+        }
+        if (count > kPipeBytes - ring_.count()) {
+            return base::KernelError::kWouldBlock;
+        }
+        // A direct writer may already hold a slot token, or a reader may
+        // still be returning freed tokens. Reserve every slot before publishing.
+        while (reserved < count && writable_.try_wait()) {
+            ++reserved;
+        }
+        if (reserved == count) {
+            const auto* const kBytes = static_cast<const unsigned char*>(source);
+            for (unsigned long index = 0; index < count; ++index) {
+                ring_.push(kBytes[index]);
+            }
+            input_sequence_ += count;
+        }
+    }
+    if (reserved != count) {
+        post_each(writable_, reserved);
+        return base::KernelError::kWouldBlock;
+    }
+    post_each(readable_, count);
+    return count;
+}
+
 void Pipe::add_reader() {
     const auto kGate = ring_gate_.guard();
     ++readers_;

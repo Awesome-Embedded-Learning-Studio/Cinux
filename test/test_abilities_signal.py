@@ -8,8 +8,8 @@ import tempfile
 from guest import Guest
 
 
-def run_probe(probe, expected, *, root_shell=False, prepare_volume=None, link_flags=(),
-              static=True):
+def run_probe(probe, expected, *, root_shell=False, prepare_volume=None, verify_volume=None,
+              link_flags=(), static=True):
     root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=f'Run the {probe} capability probe in a TCG guest')
     parser.add_argument('--build', type=pathlib.Path, default=root / 'build-tcg')
@@ -62,6 +62,8 @@ def run_probe(probe, expected, *, root_shell=False, prepare_volume=None, link_fl
                 print(f'{probe} round {run + 1}:', transcript.decode(errors='replace'))
         finally:
             guest.close()
+        if verify_volume is not None:
+            verify_volume(volume, temp)
 
 
 if __name__ == '__main__':

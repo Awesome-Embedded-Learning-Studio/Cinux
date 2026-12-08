@@ -43,8 +43,9 @@ long long HandleRead(const SyscallFrame& frame) {
     const auto    kWant =
         static_cast<unsigned long>(frame.rdx < kReadStageBytes ? frame.rdx : kReadStageBytes);
     for (;;) {
-        const bool kTryRead =
-            (kFile->status_flags & kOpenNonblock) != 0 && kFile->ops->try_read != nullptr;
+        // Keep waits here, outside the backend, so pending signals can
+        // interrupt blocking I/O as well as nonblocking attempts.
+        const bool kTryRead = kFile->ops->try_read != nullptr;
         const auto kRead = kTryRead ? kFile->ops->try_read : kFile->ops->read;
         const base::Result<unsigned long> kGot =
             kRead(kFile->backend, kFile->node, kFile->offset, stage, kWant);

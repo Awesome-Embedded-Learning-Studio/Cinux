@@ -270,6 +270,23 @@ TEST("signal send: bad numbers refuse and zombies shrug") {
     ASSERT_TRUE(target.signals->pending.raw == 0);
 }
 
+TEST("signal waits: default-ignored signals do not interrupt but caught signals do") {
+    cinux::proc::Task target;
+    target.state = TaskState::kReady;
+    ASSERT_TRUE(SendSignal(target, kSigChld));
+    ASSERT_TRUE(!cinux::proc::HasPendingSignal(target));
+    ASSERT_TRUE(target.signals->pending.has(bit_for(kSigChld)));
+    target.signals->actions[kSigChld - 1].handler = kHandlerWord;
+    ASSERT_TRUE(cinux::proc::HasPendingSignal(target));
+    target.signals->blocked = bit_for(kSigChld);
+    ASSERT_TRUE(!cinux::proc::HasPendingSignal(target));
+    target.signals->blocked = {};
+    target.signals->actions[kSigChld - 1].handler = kSignalIgnore;
+    ASSERT_TRUE(!cinux::proc::HasPendingSignal(target));
+    ASSERT_TRUE(SendSignal(target, kSigTerm));
+    ASSERT_TRUE(cinux::proc::HasPendingSignal(target));
+}
+
 TEST("signal send: an ignored signal drops, anything else parks a bit") {
     cinux::proc::Task target;
     target.state                                  = TaskState::kReady;
@@ -335,6 +352,51 @@ TEST("signal delivery: masked wait delivers before restoring the caller mask") {
     const auto* context  = cinux::base::PtrAt<const cinux::proc::SigReturnContext>(kContext);
     ASSERT_TRUE(context->old_blocked.has(bit_for(kSigInt)));
     ASSERT_TRUE(world.alpha.signals->blocked.has(bit_for(kSigInt)));
+}
+
+TEST("sigsuspend: validates arguments without changing the blocked set") {
+    World world(995);
+    world.body = [](World& site) {
+        site.alpha.signals->blocked = bit_for(kSigInt);
+        SyscallFrame call{};
+        call.rsi = sizeof(SigSet) - 1;
+        site.first_ok = cinux::syscall::HandleRtSigsuspend(call) == -cinux::syscall::kEinval;
+        call.rsi = sizeof(SigSet);
+        site.second_ok = cinux::syscall::HandleRtSigsuspend(call) == -cinux::syscall::kEfault &&
+                         site.alpha.signals->blocked.raw == bit_for(kSigInt).raw;
+        site.finish();
+    };
+    world.run();
+    ASSERT_TRUE(world.first_ok);
+    ASSERT_TRUE(world.second_ok);
+}
+
+TEST("sigsuspend: pending signal uses temporary mask then sigreturn restores original") {
+    World world(996);
+    world.body = [](World& site) {
+        site.alpha.signals->blocked = bit_for(kSigInt);
+        site.alpha.signals->actions[kSigInt - 1].handler = kHandlerWord;
+        SendSignal(site.alpha, kSigInt);
+        const SigSet temporary = bit_for(kSigKill) | bit_for(kSigStop);
+        SyscallFrame call{};
+        call.rdi = reinterpret_cast<unsigned long long>(&temporary);
+        call.rsi = sizeof(SigSet);
+        site.first_ok = cinux::syscall::HandleRtSigsuspend(call) == -cinux::syscall::kEintr &&
+                        site.alpha.signals->blocked.raw == 0 &&
+                        site.alpha.signals->wait_restore_pending;
+        site.frame.user_rsp = g_fake_rsp;
+        site.frame.rax = static_cast<unsigned long long>(-cinux::syscall::kEintr);
+        site.rewrote = DeliverPendingSignals(site.frame);
+        const auto context = (g_fake_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
+        site.frame.user_rsp = context;
+        site.second_ok = cinux::syscall::HandleRtSigreturn(site.frame) == -cinux::syscall::kEintr &&
+                         site.alpha.signals->blocked.raw == bit_for(kSigInt).raw;
+        site.finish();
+    };
+    world.run();
+    ASSERT_TRUE(world.first_ok);
+    ASSERT_TRUE(world.rewrote);
+    ASSERT_TRUE(world.second_ok);
 }
 
 TEST("signal delivery: a custom handler rewrites the frame onto its stack") {

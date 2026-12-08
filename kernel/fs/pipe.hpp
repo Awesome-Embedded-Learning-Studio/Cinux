@@ -21,6 +21,9 @@ namespace cinux::fs {
 
 /// Bytes one pipe holds before writers wait.
 inline constexpr unsigned long kPipeBytes = 4096;
+/// Largest write(2) request that must be accepted as a single record.
+inline constexpr unsigned long kPipeBuf = 4096;
+static_assert(kPipeBuf <= kPipeBytes);
 
 /**
  * @brief   A byte pipe: bounded ring, two semaphores, a writer census.
@@ -87,6 +90,8 @@ public:
      */
     base::Result<unsigned long> try_push(const void* source, unsigned long count);
 
+    /// Writes up to kPipeBuf bytes together, or returns an error without writing any.
+    base::Result<unsigned long> try_push_atomic(const void* source, unsigned long count);
 
     /**
      * @brief     Records one writer leaving; the last one wakes every
