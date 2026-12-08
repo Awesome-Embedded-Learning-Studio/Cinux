@@ -250,6 +250,31 @@ long long HandleRtSigprocmask(const SyscallFrame& frame) {
     return 0;
 }
 
+long long HandleRtSigsuspend(const SyscallFrame& frame) {
+    if (frame.rsi != kSetBytes) {
+        return -kEinval;
+    }
+    SigSet wanted{};
+    if (!uaccess::CopyFromUser(&wanted, frame.rdi, kSetBytes)) {
+        return -kEfault;
+    }
+    proc::Task* const kSelf = CurrentTask();
+    SigSet restore{};
+    {
+        const arch::IrqGuard irq;
+        const auto gate = kSelf->signals->gate.guard();
+        restore = kSelf->signals->blocked;
+        kSelf->signals->blocked = MaskableSignals(wanted);
+    }
+    for (;;) {
+        if (proc::HasPendingSignal(*kSelf)) {
+            proc::FinishSignalWait(*kSelf, restore);
+            return -kEintr;
+        }
+        proc::Scheduler::self().yield();
+    }
+}
+
 #if defined(__arm__)
 static long long restore_arm_signal(const SyscallFrame& frame, bool realtime) {
     arch::ArmSignalFrame image{};

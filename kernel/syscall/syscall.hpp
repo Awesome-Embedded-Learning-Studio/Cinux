@@ -55,6 +55,7 @@ enum class SyscallNr : std::uint16_t {
     kRtSigaction      = 13,   ///< rt_sigaction(sig, act, oact, size): install a handler
     kRtSigprocmask    = 14,   ///< rt_sigprocmask(how, set, oldset, size): move the mask
     kSigaltstack      = 131,  ///< Install an alternate signal stack.
+    kRtSigsuspend     = 130,  ///< rt_sigsuspend(mask, size): wait in a borrowed mask
     kRtSigreturn      = 15,   ///< rt_sigreturn(): the trampoline's way home
     kPwrite64         = 18,   ///< Positioned write.
     kTruncate         = 76,   ///< Resize by pathname.
@@ -145,6 +146,7 @@ enum class SyscallNr : std::uint16_t {
     kFaccessat        = 269,
     kFaccessat2       = 439,
     kGetrandom        = 318,  ///< getrandom(buf, len, flags): bytes no one can predict
+    kUtimensat        = 280,  ///< Update access/modification timestamps.
     kOpenat           = 257,  ///< openat(dirfd, path, flags): open, relative to a descriptor
     kNewfstatat       = 262,  ///< newfstatat(dirfd, path, out): stat, relative to a descriptor
     kPpoll            = 271,  ///< ppoll(ufds, nfds, tmo, mask): answered no-events

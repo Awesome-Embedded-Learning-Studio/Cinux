@@ -70,6 +70,8 @@ public:
                                                      bool follow);
     /// Change permission bits after checking inode ownership.
     base::Result<void>                 chmod(FsNode node, unsigned mode);
+    /// Check timestamp permission and update requested times under the tree lock.
+    base::Result<void>                 set_times(FsNode node, const fs::FsTimes& times);
     [[nodiscard]] base::Result<FsNode> lookup(std::string_view path);
     /// Resolve and pin a node before releasing the tree lock.
     [[nodiscard]] base::Result<FsNode> lookup_held(std::string_view path);

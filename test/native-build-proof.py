@@ -6,6 +6,7 @@ import os
 import pathlib
 
 MARKER = '[native-build] kernel rebuilt by native CMake'
+BANNER_SOURCE = pathlib.Path('kernel/arch/x86_64/arch_init.cpp')
 
 
 def main():
@@ -13,7 +14,7 @@ def main():
     parser.add_argument('--stamp', action='store_true')
     args = parser.parse_args()
     if args.stamp:
-        source = pathlib.Path('kernel/kernel.cpp')
+        source = BANNER_SOURCE
         text = source.read_text()
         needle = 'Println("[kern] 64-bit C++ world alive");'
         if MARKER not in text:

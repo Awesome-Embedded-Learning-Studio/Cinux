@@ -44,6 +44,7 @@
 #include "kernel/syscall/sys_stat.hpp"
 #include "kernel/syscall/sys_tgkill.hpp"
 #include "kernel/syscall/sys_uname.hpp"
+#include "kernel/syscall/sys_utimensat.hpp"
 #include "kernel/syscall/sys_wait.hpp"
 #include "kernel/syscall/sys_write.hpp"
 #include "kernel/syscall/syscall.hpp"
@@ -76,6 +77,12 @@ long long StatPathAt(Word /*descriptor*/, const char* relative, Word /*destinati
 }
 int ErrnoFrom(base::KernelError error) {
     switch (error) {
+    case base::KernelError::kOperationNotPermitted:
+        return 1;
+    case base::KernelError::kPermissionDenied:
+        return 13;
+    case base::KernelError::kNotFound:
+        return 2;
     case base::KernelError::kWouldBlock:
         return 11;
     case base::KernelError::kInterrupted:
@@ -682,7 +689,9 @@ void run_signal_wait_body() {
     ASSERT_EQ(self.signals->blocked.raw, (kWanted | kOther).raw);
     ASSERT_EQ(HandleRtSigtimedwait(frame), -11);
     self.signals->blocked = {};
-    ASSERT_EQ(HandleRtSigtimedwait(frame), -4);
+    ASSERT_EQ(HandleRtSigtimedwait(frame), -kEagain);
+    self.signals->actions[kSigUsr1 - 1].handler = 0x401000;
+    ASSERT_EQ(HandleRtSigtimedwait(frame), -kEintr);
     self.signals->pending = {};
     check_signal_wait_arguments(frame);
     cinux::proc::Scheduler::self().exit_current();
@@ -1297,6 +1306,99 @@ void run_positioned_body() {
     cinux::proc::Scheduler::self().exit_current();
 }
 }
+namespace {
+void run_utimensat_body() {
+    using namespace cinux::syscall;
+    static_assert(static_cast<int>(SyscallNr::kUtimensat) == SYS_utimensat);
+    cinux::fs::RamFs ram;
+    static constexpr auto ops = cinux::fs::EraseFs<cinux::fs::RamFs>();
+    const auto root = ram.lookup("").value();
+    const auto node = ram.make_file("stamp", 0666).value();
+    auto* task = CurrentTask();
+    const auto fd = task->files->alloc(&ops, &ram, node, {}).value();
+    const auto dirfd = task->files->alloc(&ops, &ram, root, {}).value();
+    struct Pair { std::int64_t sec, nsec; } times[2]{{-7, 999999999}, {123, 45}};
+    SyscallFrame frame{};
+    frame.rdi = fd;
+    frame.rdx = reinterpret_cast<Word>(times);
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(ram.stat(node, stat).ok());
+    ASSERT_EQ(static_cast<std::int64_t>(stat.atime), -7);
+    ASSERT_EQ(stat.mtime, 123ULL);
+    SyscallStat wire{};
+    ASSERT_EQ(StatDescriptor(fd, reinterpret_cast<Word>(&wire)), 0);
+    ASSERT_EQ(static_cast<std::int64_t>(wire.atime), -7);
+    ASSERT_EQ(wire.mtime, 123ULL);
+    times[0] = {0, 0x3FFFFFFE};
+    times[1] = {456, 0};
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    ASSERT_TRUE(ram.stat(node, stat).ok());
+    ASSERT_EQ(static_cast<std::int64_t>(stat.atime), -7);
+    ASSERT_EQ(stat.mtime, 456ULL);
+    const auto unchanged = stat.ctime;
+    times[1].nsec = 0x3FFFFFFE;
+    frame.rdi = 99999;
+    frame.rsi = 1;
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    ASSERT_TRUE(ram.stat(node, stat).ok());
+    ASSERT_EQ(stat.ctime, unchanged);
+    frame.rdi = fd;
+    frame.rsi = 0;
+    times[0].nsec = 1000000000;
+    ASSERT_EQ(HandleUtimensat(frame), -kEinval);
+    times[0].nsec = -1;
+    ASSERT_EQ(HandleUtimensat(frame), -kEinval);
+    frame.rdx = kUserAddressLimit;
+    ASSERT_EQ(HandleUtimensat(frame), -kEfault);
+    frame.rdx = reinterpret_cast<Word>(times);
+    times[0] = {9, 0};
+    times[1] = {10, 0};
+    task->euid = 123;
+    ASSERT_EQ(HandleUtimensat(frame), -kEperm);
+    times[0].nsec = times[1].nsec = 0x3FFFFFFF;
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    times[1].nsec = 0x3FFFFFFE;
+    ASSERT_EQ(HandleUtimensat(frame), -kEperm);
+    task->euid = 0;
+    ASSERT_TRUE(ram.chmod(node, 0444).ok());
+    task->euid = 123;
+    times[1].nsec = 0x3FFFFFFF;
+    ASSERT_EQ(HandleUtimensat(frame), -kEacces);
+    task->euid = 0;
+    frame.rdi = dirfd;
+    frame.rsi = reinterpret_cast<Word>("stamp");
+    times[0] = {17, 0};
+    times[1] = {18, 0};
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    ASSERT_EQ(HandleUtimensatTime64(frame), 0);
+    frame.r10 = 0x100;
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    frame.r10 = 0x200;
+    ASSERT_EQ(HandleUtimensat(frame), -kEinval);
+    frame.r10 = 0;
+    frame.rdi = fd;
+    ASSERT_EQ(HandleUtimensat(frame), -kEnotdir);
+    frame.rsi = reinterpret_cast<Word>("");
+    ASSERT_EQ(HandleUtimensat(frame), -kEnoent);
+    frame.r10 = 0x1000;
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    frame.rsi = 0;
+    frame.r10 = 0x100;
+    ASSERT_EQ(HandleUtimensat(frame), -kEinval);
+    frame.r10 = 0;
+    ASSERT_TRUE(ram.unlink("stamp").ok());
+    ASSERT_EQ(HandleUtimensat(frame), 0);
+    ASSERT_TRUE(task->files->free(fd).ok());
+    ASSERT_TRUE(task->files->free(dirfd).ok());
+    cinux::proc::Scheduler::self().exit_current();
+}
+}
+TEST("utimensat: descriptor paths permissions omissions validation and unlinked inode") {
+    FaceWorld world;
+    world.run(run_utimensat_body);
+}
+
 TEST("syscall face: positioned writes and truncate preserve the open cursor") {
     FaceWorld world;
     world.run(run_positioned_body);

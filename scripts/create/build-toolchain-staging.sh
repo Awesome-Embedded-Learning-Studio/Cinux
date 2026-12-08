@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stages one host GCC/G++ toolchain, binutils, runtime libraries, crt
-# artifacts and the C/C++ smoke header closures at their absolute paths.
+# artifacts and the C/C++ smoke and pthread header closures at their absolute paths.
 # The guest builds and runs default-PIE C and C++ programs from this tree.
 # Inputs and script contents fingerprint the cached staging directory.
 set -euo pipefail
@@ -53,6 +53,9 @@ done
 header_inputs() {
     "$gcc_bin" -H -fsyntax-only "${here}/ext2_seed/hello.c" 2>&1 >/dev/null
     "$gxx_bin" -H -fsyntax-only "${here}/ext2_seed/hello.cpp" 2>&1 >/dev/null
+    # C and C++ select different pthread feature branches in glibc headers.
+    # The C++ smoke closure alone misses headers needed by gcc -pthread.
+    printf '#include <pthread.h>\n' | "$gcc_bin" -pthread -H -fsyntax-only -x c - 2>&1 >/dev/null
 }
 
 collect_inputs() {
@@ -65,6 +68,7 @@ collect_inputs() {
     for name in crt1.o Scrt1.o crti.o crtn.o crtbegin.o crtbeginS.o crtbeginT.o \
                 crtend.o crtendS.o crtfastmath.o libgcc.a libgcc_eh.a \
                 libgcc_s.so libgcc_s.so.1 libc.so libc_nonshared.a libc.a \
+                libpthread.a libpthread.so libpthread.so.0 \
                 libgcc_s_asneeded.so libatomic_asneeded.so libatomic_asneeded.a \
                 liblto_plugin.so; do
         local path
@@ -127,9 +131,13 @@ copy_gcc_file() {
     cp -aL "$path" "$work$path"
 }
 
+# GCC's -pthread still adds -lpthread after glibc merged pthread into libc.
+# Copy the host compatibility archive, not a fabricated linker script. Older
+# glibc installations may also supply a shared linker input and runtime DSO.
 for name in crt1.o Scrt1.o crti.o crtn.o crtbegin.o crtbeginS.o crtbeginT.o \
             crtend.o crtendS.o crtfastmath.o libgcc.a libgcc_eh.a \
             libgcc_s.so libgcc_s.so.1 libc.so libc_nonshared.a libc.a \
+            libpthread.a libpthread.so libpthread.so.0 \
             libgcc_s_asneeded.so libatomic_asneeded.so libatomic_asneeded.a; do
     copy_gcc_file "$name"
 done

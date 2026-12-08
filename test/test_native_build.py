@@ -92,9 +92,9 @@ def main():
             raise RuntimeError('unchanged build unexpectedly recompiled sources')
         guest.command('python3 -B -S test/native-build-proof.py --stamp; echo STAMP_$?', 'STAMP')
         if args.reuse:
-            guest.command('echo >> kernel/kernel.cpp; echo EDIT_$?', 'EDIT')
+            guest.command('echo >> kernel/arch/x86_64/arch_init.cpp; echo EDIT_$?', 'EDIT')
         output = guest.command('cmake --build build -j; echo REBUILD_$?', 'REBUILD')
-        if b'kernel.cpp.o' not in output:
+        if b'arch_init.cpp.o' not in output:
             raise RuntimeError('changed source did not rebuild the kernel')
         output = guest.command('python3 -B -S test/native-build-proof.py; echo HASH_$?', 'HASH')
         match = re.search(rb'IMAGE_SHA256 ([0-9a-f]{64})', output)

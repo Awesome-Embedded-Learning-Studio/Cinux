@@ -240,6 +240,31 @@ base::Result<void> RamFs::chmod(FsNode handle, unsigned mode) {
     node->ctime = syscall::RealtimeNanoseconds() / 1000000000ULL;
     return {};
 }
+base::Result<void> RamFs::set_times(FsNode handle, const fs::FsTimes& times) {
+    const proc::SpinGuard guard(lock_);
+    auto*                 node  = static_cast<RamNode*>(handle.opaque);
+    if (!times.set_atime && !times.set_mtime) {
+        return {};
+    }
+    const auto credentials = proc::CurrentCredentials();
+    if (credentials.uid != 0 && credentials.uid != node->uid) {
+        if (!times.now_only) {
+            return base::KernelError::kOperationNotPermitted;
+        }
+        if (!Allows(node->mode, node->uid, node->gid, credentials, 2)) {
+            return base::KernelError::kPermissionDenied;
+        }
+    }
+    const auto now = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    if (times.set_atime) {
+        node->atime = static_cast<unsigned long long>(times.atime);
+    }
+    if (times.set_mtime) {
+        node->mtime = static_cast<unsigned long long>(times.mtime);
+    }
+    node->ctime = now;
+    return {};
+}
 base::Result<FsNode> RamFs::lookup_held(std::string_view path) {
     const proc::SpinGuard kGuard(lock_);
     const auto            kFound = walk_checked(*root_, path);

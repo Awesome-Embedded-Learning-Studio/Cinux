@@ -223,7 +223,9 @@ bool SendSignal(Task& target, int number, const PendingSignal* details = nullptr
 /// Queue SIGCHLD with the child's identity and current lifecycle event.
 void SendChildSignal(Task& parent, const Task& child);
 
-/** @brief Reads pending and blocked sets with IRQ-safe exclusion against senders. */
+/** @brief Checks for an unblocked signal requiring a handler, stop or termination.
+ * Default-ignored/continue signals do not interrupt waits. Reads use IRQ-safe exclusion.
+ */
 [[nodiscard]] bool HasPendingSignal(const Task& task);
 
 /**

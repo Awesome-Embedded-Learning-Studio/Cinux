@@ -90,6 +90,7 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_ioctl.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_write.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_positioned.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_utimensat.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_munmap.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/uaccess.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_common.cpp

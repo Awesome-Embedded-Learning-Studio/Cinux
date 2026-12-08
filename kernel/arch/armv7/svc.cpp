@@ -68,6 +68,7 @@
 #include "kernel/syscall/sys_stat.hpp"
 #include "kernel/syscall/sys_statx.hpp"
 #include "kernel/syscall/sys_uname.hpp"
+#include "kernel/syscall/sys_utimensat.hpp"
 #include "kernel/syscall/sys_wait.hpp"
 #include "kernel/syscall/sys_write.hpp"
 #include "kernel/syscall/sys_writev.hpp"
@@ -155,6 +156,9 @@ long long HandleArmPwrite(const cinux::syscall::SyscallFrame& frame) {
 }
 
 const NeutralService kNeutralServices[] = {
+    {348, &cinux::syscall::HandleUtimensat},
+    {412, &cinux::syscall::HandleUtimensatTime64},
+    {179, &cinux::syscall::HandleRtSigsuspend},
     {186, &cinux::syscall::HandleSigaltstack},
     {77, &cinux::syscall::HandleGetrusage},
     {280, &cinux::syscall::HandleWaitid},
