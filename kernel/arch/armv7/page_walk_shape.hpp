@@ -79,25 +79,44 @@ constexpr bool DescriptorIsLeaf(const Entry& entry, WalkLevel level) {
     return level == WalkLevel::kL1 ? (entry.raw & 0x3U) == 0x2U : (entry.raw & 0x3U) != 0;
 }
 
-/// Reports whether a slot maps something, in the neutral walk's words.
+/**
+ * @brief   Test a slot for the neutral walk.
+ * @return  True if a descriptor is present.
+ */
 constexpr bool IsPresent(const Entry& entry) {
     return DescriptorPresent(entry);
 }
 
-/// Reports whether an upper-level slot is a table pointer rather than a
-/// section leaf. Only level 1 sits above the leaf tables on this port.
+/**
+ * @brief   Distinguish a table pointer from a section leaf.
+ * @return  True for a first-level table pointer.
+ */
 constexpr bool IsTableEntry(const Entry& entry, WalkLevel level) {
     return level == WalkLevel::kL1 && (entry.raw & 0x3U) == 0x1U;
 }
 
-/// Reads a small-page leaf's permissions back in encoder-flag form.
-/// AP decodes into the user and writable terms, bit 0 into no-execute.
+/**
+ * @brief         Read AP[1:0] from a section or small-page descriptor.
+ * @param[in]     leaf    Present leaf descriptor.
+ * @param[in]     level   Descriptor level.
+ * @return        The two low access-permission bits, excluding AP[2].
+ * @since         0.1.0
+ * @ingroup       kernel_arch
+ */
+constexpr unsigned int AccessBits(const Entry& leaf, WalkLevel level) {
+    return (leaf.raw >> (level == WalkLevel::kL1 ? 10U : 4U)) & 0x3U;
+}
+
+/**
+ * @brief   Decode a small-page leaf's AP and no-execute fields.
+ * @return  Permissions in encoder-flag form.
+ */
 constexpr Entry LeafTermsOf(const Entry& leaf) {
     using cinux::arch::page::Entry;
     using cinux::arch::page::kNoExec;
     using cinux::arch::page::kUser;
     using cinux::arch::page::kWritable;
-    const unsigned int kAp = (leaf.raw >> 4U) & 0x3U;
+    const unsigned int kAp = AccessBits(leaf, kLeafLevel);
     Entry terms{};
     if (kAp != 0x1U) {
         terms = terms | kUser;

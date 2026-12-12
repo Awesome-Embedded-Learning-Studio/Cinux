@@ -14,22 +14,14 @@
 // 用法:pnpm check:links(失败时退出码 1)
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, posix, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import projectConfig from '../../project.config'
 
 const PROJECT_ROOT = resolve(import.meta.dirname, '../..')
 const DOCS = join(PROJECT_ROOT, projectConfig.documentsDir)
 const BASE_NO_SLASH = projectConfig.base.replace(/\/$/, '')
 
-interface Volume {
-  srcDir: string
-  urlPrefix: string
-}
-
-const volumes: Volume[] = projectConfig.sidebar.volumes.map(v => ({
-  srcDir: v.srcDir,
-  urlPrefix: v.urlPrefix,
-}))
+const volumes = projectConfig.sidebar.volumes
 
 interface Failure {
   file: string
@@ -50,14 +42,6 @@ function walk(dir: string, out: string[] = []): string[] {
     else if (e.name.endsWith('.md')) out.push(full)
   }
   return out
-}
-
-/** 源文件 → 站内 URL 路径(不带 base) */
-function fileToUrl(volume: Volume, file: string): string {
-  const rel = relative(join(DOCS, volume.srcDir), file).replace(/\\/g, '/').replace(/\.md$/, '')
-  if (rel === 'index') return `${volume.urlPrefix}/`
-  if (rel.endsWith('/index')) return `${volume.urlPrefix}/${rel.slice(0, -'/index'.length)}/`
-  return `${volume.urlPrefix}/${rel}`
 }
 
 /** 站内 URL(去掉 base) → 源文件绝对路径;找不到返回 null */
@@ -143,7 +127,7 @@ function checkTarget(file: string, line: number, rawTarget: string, isImage: boo
   failures.push({ file, line, target, reason: '目标文件不存在' })
 }
 
-function checkFile(volume: Volume, file: string): void {
+function checkFile(file: string): void {
   checkedFiles++
   const lines = readFileSync(file, 'utf-8').split('\n')
   // 围栏代码块(``` 或 ~~~)里的 [x](y) 是代码不是链接,整块跳过
@@ -187,7 +171,7 @@ for (const volume of volumes) {
     continue
   }
   for (const file of walk(dir)) {
-    checkFile(volume, file)
+    checkFile(file)
   }
 }
 

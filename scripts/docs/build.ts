@@ -3,10 +3,6 @@
 // 把整站按 project.config.sidebar.volumes × locales 拆成 N 个独立的小型
 // VitePress 构建,用手写 Promise worker pool 并发跑(BUILD_CONCURRENCY),
 // 内容哈希做增量缓存,最后缝合(合并各卷搜索索引 + 重写跨卷 hash map/site data)。
-//
-// 设计参考 ~/Tutorial_AwesomeModernCPP/scripts/build.ts(已验证可用,同款
-// VitePress 1.6.x),适配 Cinux 的 project.config 单一数据源驱动。详见
-// .claude/plans 下的迁移方案与改造清单。
 
 import { execFile } from 'child_process'
 import {
@@ -50,16 +46,18 @@ interface LocaleView {
   locale: LocaleConfig
   localeKey: string                 // default → 'root';其余 → prefix 去斜杠(如 'en')
   docsRoot: string                  // 该 locale 的文档根(扫描侧边栏用)
+  localeDir: string                 // 默认语言的文档直接放在根目录
   urlPrefix: (vol: VolumeConfig) => string   // 该 locale 下某卷的完整 URL 前缀
 }
 
 function buildLocaleViews(): LocaleView[] {
   return projectConfig.locales.map((locale) => {
     const localeKey = locale.default ? 'root' : (locale.prefix?.replace(/\//g, '') || locale.code)
-    const docsRoot = locale.default ? DOCUMENTS : join(DOCUMENTS, locale.dir ?? localeKey)
+    const localeDir = locale.default ? '' : (locale.dir ?? localeKey)
+    const docsRoot = join(DOCUMENTS, localeDir)
     const urlPrefix = (vol: VolumeConfig) =>
       locale.default ? vol.urlPrefix : `${locale.prefix}${vol.urlPrefix}`
-    return { locale, localeKey, docsRoot, urlPrefix }
+    return { locale, localeKey, localeDir, docsRoot, urlPrefix }
   })
 }
 
@@ -151,7 +149,7 @@ function hashBuildInputs(): string {
     ['projectConfig', hashFile(join(PROJECT_ROOT, 'project.config.ts'))],
     ['package', hashFile(join(PROJECT_ROOT, 'package.json'))],
     ['lockfile', hashFile(join(PROJECT_ROOT, 'pnpm-lock.yaml'))],
-    ['build-script', hashFile(join(PROJECT_ROOT, 'scripts', 'build.ts'))],
+    ['build-script', hashFile(import.meta.filename)],
   ]
   for (const [label, value] of inputs) {
     h.update(`${label}:${value}\n`)
@@ -180,72 +178,48 @@ function writeManifest(manifest: Manifest) {
 }
 
 // ── Config Generators ───────────────────────────────────────
-//
-// 为每个卷/locale 与 root 临时生成一个独立的 VitePress config.ts。它 import Cinux
-// 真实的 sidebar/plugins/locales/build-info/project.config 模块,内联组装,保证与
-// dev/single 构建(index.ts)的插件链、themeConfig 行为一致。不另建 shared.ts。
 
-function relFromTmpVp(tmpVpDir: string, absTarget: string): string {
-  return relative(tmpVpDir, absTarget).replace(/\\/g, '/')
-}
-
-// 首屏字号脚本,与 index.ts / FontSizeSwitcher.vue 的 STORAGE_KEY('vp-font-size')一致。
-const FONT_SIZE_SCRIPT = `(function(){try{var s=localStorage.getItem('vp-font-size')||'normal';if(s!=='xxsmall'&&s!=='small'&&s!=='normal'&&s!=='large'&&s!=='xxlarge'){s='normal';}document.documentElement.dataset.fontSize=s;}catch(e){}})()`
-
-function generateVolumeConfig(
-  vol: VolumeConfig,
-  view: LocaleView,
-  absSiteDir: string,
-  absSrcDir: string,
-): string {
-  const tmpVpDir = join(absSiteDir, '.vitepress')
-  const relSrc = relative(absSiteDir, absSrcDir).replace(/\\/g, '/')
-  const outDirName = view.locale.default ? vol.name : `${vol.name}-${view.localeKey}`
-  const relOut = relative(absSiteDir, join(BUILD_TMP, 'output', outDirName)).replace(/\\/g, '/')
-
-  const relSidebar = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'sidebar'))
-  const relPlugins = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'plugins'))
-  const relBuildInfo = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'build-info'))
-  const relProjectConfig = relFromTmpVp(tmpVpDir, join(PROJECT_ROOT, 'project.config'))
-  const relShared = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'shared'))
-
-  const prefix = view.urlPrefix(vol)
-  // 对非 default locale,把 locale 前缀注入 urlPrefix,让 volumeSidebar 生成的 link 自带前缀。
-  const volForSidebar = view.locale.default
-    ? vol
-    : { ...vol, urlPrefix: prefix }
-
-  const code = view.locale.code
+// 首页读取所有语言和卷，各分卷只计算自己的侧栏、语言和 URL 重写。
+function generateConfig(siteDir: string, srcDir: string, task?: BuildTask): string {
+  const tmpVp = join(siteDir, '.vitepress')
+  const configPath = (name: string) => relative(tmpVp, join(MAIN_VP, 'config', name)).replace(/\\/g, '/')
+  const relSidebar = configPath('sidebar')
+  const relBuildInfo = configPath('build-info')
+  const relShared = configPath('shared')
+  const relProjectConfig = relative(tmpVp, join(PROJECT_ROOT, 'project.config')).replace(/\\/g, '/')
+  const relSrc = relative(siteDir, srcDir).replace(/\\/g, '/')
+  const relOut = relative(siteDir, join(BUILD_TMP, 'output', task?.id ?? 'root')).replace(/\\/g, '/')
+  const locale = task?.view.locale ?? projectConfig.locales.find(l => l.default)!
+  const code = locale.code
   const title = projectConfig.title[code] ?? projectConfig.name
   const desc = projectConfig.description[code] ?? ''
-  const localeDirPart = view.locale.default ? '' : `/${view.locale.dir ?? view.localeKey}`
+  const localeDirPart = task?.view.localeDir ? `/${task.view.localeDir}` : ''
 
-  // 卷的源码目录名与线上 URL 前缀不一定相同(document → /systems/:path* 或
-  // changelogs → /changelog)。不同则生成 rewrites,让产物落到 urlPrefix 上,
-  // 与 sidebar 里 volumeSidebar 生成的链接一致。
-  const urlSeg = prefix.replace(/^\//, '')
-  const srcSeg = localeDirPart ? `${localeDirPart.replace(/^\//, '')}/${vol.srcDir}` : vol.srcDir
-  const rewritesEntry =
-    srcSeg === urlSeg
-      ? ''
-      : `  rewrites: { ${JSON.stringify(`${srcSeg}/:path*`)}: ${JSON.stringify(`${urlSeg}/:path*`)} },\n`
+  let localeImport = `import { buildLocales } from '${configPath('locales')}'\n`
+  let locales = 'buildLocales(projectConfig)'
+  let sidebar = 'buildSidebar(docsRoot, projectConfig)'
+  let rewritesEntry = ''
+  if (task) {
+    const { view, vol } = task
+    const prefix = view.urlPrefix(vol)
+    localeImport = ''
+    locales = JSON.stringify({ root: { label: locale.label, lang: code, title, description: desc } })
+    sidebar = `{ ${JSON.stringify(`${prefix}/`)}: volumeSidebar(docsRoot, ${JSON.stringify({ ...vol, urlPrefix: prefix })}) }`
+    const src = view.localeDir ? `${view.localeDir}/${vol.srcDir}` : vol.srcDir
+    const dest = prefix.replace(/^\//, '')
+    if (src !== dest) {
+      rewritesEntry = `  rewrites: ${JSON.stringify({ [`${src}/:path*`]: `${dest}/:path*` })},\n`
+    }
+  }
 
   return `import { defineConfig } from 'vitepress'
-import { resolve } from 'path'
-import { volumeSidebar } from '${relSidebar}'
+import { ${task ? 'volumeSidebar' : 'buildSidebar'} } from '${relSidebar}'
 import { getBuildInfo } from '${relBuildInfo}'
-import projectConfig from '${relProjectConfig}'
-import {
-  sharedMarkdown,
-  localSearchBoxAlias,
-  localSearchOptions,
-  applySharedPageData,
-  withSharedDrawio,
-  SIDEBAR_WIDTH_SCRIPT,
-} from '${relShared}'
+${localeImport}import projectConfig from '${relProjectConfig}'
+import { localSearchOptions, sharedSiteOptions, withSharedDrawio } from '${relShared}'
 
 const buildInfo = getBuildInfo()
-const docsRoot = ${JSON.stringify(view.docsRoot)}
+const docsRoot = ${JSON.stringify(task?.view.docsRoot ?? DOCUMENTS)}
 const githubUrl = \`https://github.com/\${projectConfig.github.owner}/\${projectConfig.github.repo}\`
 const editPatternBase = \`\${githubUrl}/edit/\${projectConfig.github.branch}/\${projectConfig.documentsPath}\`
 
@@ -259,44 +233,11 @@ export default withSharedDrawio(defineConfig({
 ${rewritesEntry}  title: ${JSON.stringify(title)},
   description: ${JSON.stringify(desc)},
   lang: '${code}',
-  locales: {
-    root: {
-      label: ${JSON.stringify(view.locale.label)},
-      lang: '${code}',
-      title: ${JSON.stringify(title)},
-      description: ${JSON.stringify(desc)},
-    },
-  },
-  vue: {
-    template: {
-      compilerOptions: {
-        isCustomElement: (tag: string) => tag.includes('-') || tag.includes('.'),
-      },
-    },
-  },
-  head: [
-    ['link', { rel: 'icon', href: projectConfig.favicon || \`\${projectConfig.base}favicon.svg\` }],
-    ['meta', { name: 'theme-color', content: '#F5FAF8' }],
-    ['meta', { name: 'theme-color', content: '#0B1512', media: '(prefers-color-scheme: dark)' }],
-    ['script', {}, ${JSON.stringify(FONT_SIZE_SCRIPT)}],
-    ['script', {}, SIDEBAR_WIDTH_SCRIPT],
-  ],
-  markdown: sharedMarkdown,
-  async transformPageData(pageData) {
-    await applySharedPageData(pageData)
-  },
-  vite: {
-    resolve: {
-      alias: localSearchBoxAlias,
-    },
-    publicDir: resolve(${JSON.stringify(MAIN_PUBLIC)}),
-    build: { chunkSizeWarningLimit: 5000 },
-    ssr: { external: ['mermaid'] },
-  },
+  locales: ${locales},
+  ...sharedSiteOptions(${JSON.stringify(MAIN_PUBLIC)}),
   themeConfig: {
     nav: projectConfig.nav[${JSON.stringify(code)}] || [],
-    sidebar: { '${prefix}/': volumeSidebar(docsRoot, ${JSON.stringify(volForSidebar)}) },
-    // 关闭默认主题底部 prev/next 文字导航。开关是 themeConfig.docFooter(prevLinks/nextLinks 无效,usePrevNext 不读)。卡片版 DocNavCards 经 doc-after 插槽注入(theme symlink 共享)。与 index.ts 行为一致。
+    sidebar: ${sidebar},
     docFooter: { prev: false, next: false },
     search: { provider: 'local', options: localSearchOptions },
     editLink: {
@@ -313,94 +254,13 @@ ${rewritesEntry}  title: ${JSON.stringify(title)},
 `
 }
 
-function generateRootConfig(absSiteDir: string, absSrcDir: string): string {
-  const tmpVpDir = join(absSiteDir, '.vitepress')
-  const relSrc = relative(absSiteDir, absSrcDir).replace(/\\/g, '/')
-  const relOut = relative(absSiteDir, join(BUILD_TMP, 'output', 'root')).replace(/\\/g, '/')
-
-  const relSidebar = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'sidebar'))
-  const relBuildInfo = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'build-info'))
-  const relLocales = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'locales'))
-  const relProjectConfig = relFromTmpVp(tmpVpDir, join(PROJECT_ROOT, 'project.config'))
-  const relShared = relFromTmpVp(tmpVpDir, join(MAIN_VP, 'config', 'shared'))
-
-  const primaryLocale = projectConfig.locales.find((l) => l.default)!
-
-  return `import { defineConfig } from 'vitepress'
-import { resolve } from 'path'
-import { buildSidebar } from '${relSidebar}'
-import { getBuildInfo } from '${relBuildInfo}'
-import { buildLocales } from '${relLocales}'
-import projectConfig from '${relProjectConfig}'
-import {
-  sharedMarkdown,
-  localSearchBoxAlias,
-  localSearchOptions,
-  applySharedPageData,
-  withSharedDrawio,
-  SIDEBAR_WIDTH_SCRIPT,
-} from '${relShared}'
-
-const buildInfo = getBuildInfo()
-const docsRoot = ${JSON.stringify(DOCUMENTS)}
-const githubUrl = \`https://github.com/\${projectConfig.github.owner}/\${projectConfig.github.repo}\`
-const editPatternBase = \`\${githubUrl}/edit/\${projectConfig.github.branch}/\${projectConfig.documentsPath}\`
-
-export default withSharedDrawio(defineConfig({
-  base: projectConfig.base,
-  cleanUrls: true,
-  lastUpdated: true,
-  srcDir: '${relSrc}',
-  outDir: '${relOut}',
-  ignoreDeadLinks: true,
-  title: ${JSON.stringify(projectConfig.title[primaryLocale.code] ?? projectConfig.name)},
-  description: ${JSON.stringify(projectConfig.description[primaryLocale.code] ?? '')},
-  lang: '${primaryLocale.code}',
-  locales: buildLocales(projectConfig),
-  vue: {
-    template: {
-      compilerOptions: {
-        isCustomElement: (tag: string) => tag.includes('-') || tag.includes('.'),
-      },
-    },
-  },
-  head: [
-    ['link', { rel: 'icon', href: projectConfig.favicon || \`\${projectConfig.base}favicon.svg\` }],
-    ['meta', { name: 'theme-color', content: '#F5FAF8' }],
-    ['meta', { name: 'theme-color', content: '#0B1512', media: '(prefers-color-scheme: dark)' }],
-    ['script', {}, ${JSON.stringify(FONT_SIZE_SCRIPT)}],
-    ['script', {}, SIDEBAR_WIDTH_SCRIPT],
-  ],
-  markdown: sharedMarkdown,
-  async transformPageData(pageData) {
-    await applySharedPageData(pageData)
-  },
-  vite: {
-    resolve: {
-      alias: localSearchBoxAlias,
-    },
-    publicDir: resolve(${JSON.stringify(MAIN_PUBLIC)}),
-    build: { chunkSizeWarningLimit: 5000 },
-    ssr: { external: ['mermaid'] },
-  },
-  themeConfig: {
-    nav: projectConfig.nav[${JSON.stringify(primaryLocale.code)}] || [],
-    sidebar: buildSidebar(docsRoot, projectConfig),
-    // 关闭默认主题底部 prev/next 文字导航。开关是 themeConfig.docFooter(prevLinks/nextLinks 无效,usePrevNext 不读)。卡片版 DocNavCards 经 doc-after 插槽注入。与 index.ts 行为一致。
-    docFooter: { prev: false, next: false },
-    search: { provider: 'local', options: localSearchOptions },
-    editLink: {
-      pattern: \`\${editPatternBase}/:path\`,
-      text: 'Edit this page on GitHub',
-    },
-    footer: {
-      message: \`\${buildInfo.version} · \${buildInfo.sha} · \${buildInfo.date}\`,
-      copyright: projectConfig.copyright,
-    },
-    socialLinks: [{ icon: 'github', link: githubUrl }],
-  },
-}))
-`
+function prepareSite(siteDir: string, srcDir: string, task?: BuildTask) {
+  const tmpVp = join(siteDir, '.vitepress')
+  mkdirSync(tmpVp, { recursive: true })
+  writeFileSync(join(tmpVp, 'config.ts'), generateConfig(siteDir, srcDir, task))
+  for (const name of ['theme', 'plugins', 'public']) {
+    symlinkDir(join(MAIN_VP, name), join(tmpVp, name))
+  }
 }
 
 // ── Build Tasks ─────────────────────────────────────────────
@@ -412,11 +272,6 @@ interface BuildTask {
   volDocDir: string          // 该卷该 locale 的真实文档目录
   cacheKey: string
   cached: boolean
-}
-
-interface SearchIndexSource {
-  dir: string
-  localeKey: string          // 'root' | 'en' | ...
 }
 
 function prepareVolume(
@@ -447,11 +302,10 @@ function execFileAsync(file: string, args: string[], opts?: { cwd?: string }): P
 
 async function buildVolume(task: BuildTask): Promise<string> {
   const { id, vol, view, volDocDir } = task
-  const srcDirName = id
-  const volSrcDir = join(BUILD_TMP, `src-${srcDirName}`)
-  const tmpSite = join(BUILD_TMP, `site-${srcDirName}`)
-  const volOutput = join(BUILD_TMP, 'output', srcDirName)
-  const cachedOutput = join(CACHE_DIR, 'output', srcDirName)
+  const volSrcDir = join(BUILD_TMP, `src-${id}`)
+  const tmpSite = join(BUILD_TMP, `site-${id}`)
+  const volOutput = join(BUILD_TMP, 'output', id)
+  const cachedOutput = join(CACHE_DIR, 'output', id)
 
   // 命中缓存:直接拷贝,跳过构建
   if (task.cached) {
@@ -464,22 +318,10 @@ async function buildVolume(task: BuildTask): Promise<string> {
   const mdCount = countMdFiles(volDocDir)
   log(`  ${id}: building ${mdCount} files...`)
 
-  // 准备源:default → src-<id>/<srcDir>;非 default → src-<id>/<locale.dir>/<srcDir>
-  if (view.locale.default) {
-    mkdirSync(join(volSrcDir, vol.srcDir), { recursive: true })
-    cpSync(volDocDir, join(volSrcDir, vol.srcDir), { recursive: true })
-  } else {
-    const sub = join(volSrcDir, view.locale.dir ?? view.localeKey, vol.srcDir)
-    mkdirSync(sub, { recursive: true })
-    cpSync(volDocDir, sub, { recursive: true })
-  }
-
-  // 准备临时 site:生成单卷 config + symlink 共享的 theme/plugins/public
-  mkdirSync(join(tmpSite, '.vitepress'), { recursive: true })
-  writeFileSync(join(tmpSite, '.vitepress', 'config.ts'), generateVolumeConfig(vol, view, tmpSite, volSrcDir))
-  symlinkDir(join(MAIN_VP, 'theme'), join(tmpSite, '.vitepress', 'theme'))
-  symlinkDir(join(MAIN_VP, 'plugins'), join(tmpSite, '.vitepress', 'plugins'))
-  symlinkDir(MAIN_PUBLIC, join(tmpSite, '.vitepress', 'public'))
+  const sub = join(volSrcDir, view.localeDir, vol.srcDir)
+  mkdirSync(sub, { recursive: true })
+  cpSync(volDocDir, sub, { recursive: true })
+  prepareSite(tmpSite, volSrcDir, task)
 
   const t0 = Date.now()
   await execFileAsync(process.execPath, [VITEPRESS_BIN, 'build', relative(PROJECT_ROOT, tmpSite)])
@@ -591,7 +433,8 @@ function unifyCrossVolumeData(distDir: string) {
 
 // ── Search Index Merge ──────────────────────────────────────
 
-const LOCALE_KEYS = buildLocaleViews().map((v) => v.localeKey)
+const localeViews = buildLocaleViews()
+const LOCALE_KEYS = localeViews.map(v => v.localeKey)
 
 function findSearchIndexFiles(dir: string): Map<string, string> {
   const result = new Map<string, string>()
@@ -720,7 +563,7 @@ function buildSearchIndexJs(index: SerializedSearchIndex): string {
   return `const e=${JSON.stringify(json)};export{e as default};`
 }
 
-async function mergeSearchIndexes(sources: SearchIndexSource[], finalDist: string) {
+async function mergeSearchIndexes(sources: string[], finalDist: string) {
   logStep('Step 3/4: Merging search indexes')
 
   const indexesByLocale: Record<string, SerializedSearchIndex[]> = {}
@@ -731,11 +574,11 @@ async function mergeSearchIndexes(sources: SearchIndexSource[], finalDist: strin
   }
 
   for (const source of sources) {
-    for (const [localeKey, indexPath] of findSearchIndexFiles(source.dir)) {
+    for (const [localeKey, indexPath] of findSearchIndexFiles(source)) {
       if (!indexesByLocale[localeKey]) continue // 未知 locale,跳过
       const index = extractSearchIndex(indexPath)
       if (!index) continue
-      log(`  ${localeKey}: ${index.documentCount} docs from ${relative(PROJECT_ROOT, source.dir)}`)
+      log(`  ${localeKey}: ${index.documentCount} docs from ${relative(PROJECT_ROOT, source)}`)
       indexesByLocale[localeKey].push(index)
 
       const target = join(finalDist, 'assets', 'chunks', basename(indexPath))
@@ -772,7 +615,6 @@ async function mergeSearchIndexes(sources: SearchIndexSource[], finalDist: strin
 // ── Main ────────────────────────────────────────────────────
 
 async function main() {
-  const localeViews = buildLocaleViews()
   logStep('Cinux 分卷并发构建 — VitePress per-volume build')
   log(`  Project:     ${PROJECT_ROOT}`)
   log(`  Volumes:     ${projectConfig.sidebar.volumes.length} (× ${localeViews.length} locale)`)
@@ -807,7 +649,7 @@ async function main() {
     if (view.locale.default) continue
     const localeRoot = view.docsRoot
     if (!existsSync(localeRoot)) continue
-    const localeSrcDir = join(rootSrcDir, view.locale.dir ?? view.localeKey)
+    const localeSrcDir = join(rootSrcDir, view.localeDir)
     mkdirSync(localeSrcDir, { recursive: true })
     for (const page of projectConfig.build.rootPages ?? ['index.md']) {
       const s = join(localeRoot, page)
@@ -816,11 +658,7 @@ async function main() {
   }
 
   const rootTmpSite = join(BUILD_TMP, 'site-root')
-  mkdirSync(join(rootTmpSite, '.vitepress'), { recursive: true })
-  writeFileSync(join(rootTmpSite, '.vitepress', 'config.ts'), generateRootConfig(rootTmpSite, rootSrcDir))
-  symlinkDir(join(MAIN_VP, 'theme'), join(rootTmpSite, '.vitepress', 'theme'))
-  symlinkDir(join(MAIN_VP, 'plugins'), join(rootTmpSite, '.vitepress', 'plugins'))
-  symlinkDir(MAIN_PUBLIC, join(rootTmpSite, '.vitepress', 'public'))
+  prepareSite(rootTmpSite, rootSrcDir)
 
   const rootT0 = Date.now()
   await execFileAsync(process.execPath, [VITEPRESS_BIN, 'build', '.'], { cwd: rootTmpSite })
@@ -845,12 +683,12 @@ async function main() {
   log(`  Tasks: ${tasks.length} total, ${cachedCount} cached, ${buildCount} to build`)
   log(`  Concurrency: ${CONCURRENCY}\n`)
 
-  const searchSources: SearchIndexSource[] = [{ dir: rootOutput, localeKey: 'root' }]
+  const searchSources = [rootOutput]
   const newManifest: Manifest = {}
 
   await runParallel(tasks, async (task) => {
     const volOutput = await buildVolume(task)
-    searchSources.push({ dir: volOutput, localeKey: task.view.localeKey })
+    searchSources.push(volOutput)
     cpSync(volOutput, DIST_FINAL, { recursive: true })
     newManifest[task.id] = { hash: task.cacheKey, timestamp: new Date().toISOString() }
   }, CONCURRENCY)

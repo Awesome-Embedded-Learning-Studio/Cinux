@@ -1,8 +1,8 @@
 #include <chrono>
 
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 
-namespace cinux::syscall {
+namespace cinux::time {
 
 unsigned long long MonotonicNanoseconds() {
     return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(

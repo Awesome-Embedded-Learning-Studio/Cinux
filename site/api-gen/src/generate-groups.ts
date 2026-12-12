@@ -14,7 +14,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path'
 
 const PROJECT_ROOT = resolve(import.meta.dirname, '../../..')
-const SOURCE_DIRS = ['kernel', 'base', 'boot', 'user']
+const SOURCE_DIRS = ['kernel', 'base', 'user']
 const OUT_FILE = join(PROJECT_ROOT, 'site/api-gen/generated/groups.dox')
 
 /** 组名 → 展示标题;未列出的组用组名本身 */

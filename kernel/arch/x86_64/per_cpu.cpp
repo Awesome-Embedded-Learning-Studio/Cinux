@@ -5,7 +5,7 @@
 #include "kernel/arch/x86_64/instructions.hpp"
 #include "kernel/arch/x86_64/msr.hpp"
 #include "kernel/arch/x86_64/page.hpp"
-#include "kernel/arch/x86_64/per_cpu_config.hpp"
+#include "kernel/arch/per_cpu_config.hpp"
 
 namespace cinux::arch::per_cpu {
 

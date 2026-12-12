@@ -4,6 +4,28 @@ namespace cinux::armv7 {
 
 namespace {
 
+/// UART1's MMIO base on the i.MX6ULL.
+constexpr std::uintptr_t kUart1Base = 0x02020000U;
+
+namespace uart_reg {
+constexpr std::uint32_t kUrxd = 0x00;
+constexpr std::uint32_t kUtxd = 0x40;
+constexpr std::uint32_t kUcr1 = 0x80;
+constexpr std::uint32_t kUcr2 = 0x84;
+constexpr std::uint32_t kUcr3 = 0x88;
+constexpr std::uint32_t kUcr4 = 0x8C;
+constexpr std::uint32_t kUfcr = 0x90;
+constexpr std::uint32_t kUsr2 = 0x98;
+constexpr std::uint32_t kUts1 = 0xB4;
+
+/// UTS1 bit 5: the receive FIFO is empty.
+constexpr std::uint32_t kUts1RxEmpty = 1U << 5U;
+/// UTS1 bit 6: the whole transmit path, FIFO and shifter, is empty.
+constexpr std::uint32_t kUts1TxEmpty = 1U << 6U;
+constexpr std::uint32_t kUbir = 0xA4;
+constexpr std::uint32_t kUbmr = 0xA8;
+}  // namespace uart_reg
+
 constexpr std::uint32_t kUcr1Uarten = 1U << 0;
 constexpr std::uint32_t kUcr2Srst   = 1U << 0;
 constexpr std::uint32_t kUcr2Rxen   = 1U << 1;
@@ -67,8 +89,7 @@ void UartPutChar(char character) {
 
 void UartDrain() {
     // UTS1's TXEMPTY covers the whole transmit path, FIFO and shifter.
-    auto* const base = reinterpret_cast<volatile std::uint32_t*>(kUart1Base);
-    while ((base[uart_reg::kUts1 / 4U] & uart_reg::kUts1TxEmpty) == 0) {
+    while ((ReadRegister(uart_reg::kUts1) & uart_reg::kUts1TxEmpty) == 0) {
     }
 }
 
@@ -76,8 +97,7 @@ bool UartReceiveReady() {
     // UTS1's RXEMPTY is the authoritative "is anything queued" bit. The
     // USR2 RDR bit is cleared by reading URXD, so it under-reports when a
     // caller peeks; UTS1 stays honest until the byte is taken.
-    auto* const base = reinterpret_cast<volatile std::uint32_t*>(kUart1Base);
-    return (base[uart_reg::kUts1 / 4U] & uart_reg::kUts1RxEmpty) == 0;
+    return (ReadRegister(uart_reg::kUts1) & uart_reg::kUts1RxEmpty) == 0;
 }
 
 void UartEnableRxInterrupt() {
@@ -88,8 +108,7 @@ void UartEnableRxInterrupt() {
 }
 
 char UartReadChar() {
-    auto* const base = reinterpret_cast<volatile std::uint32_t*>(kUart1Base);
-    return static_cast<char>(base[uart_reg::kUrxd / 4U] & 0xFFU);
+    return static_cast<char>(ReadRegister(uart_reg::kUrxd) & 0xFFU);
 }
 
 void UartWrite(const char* text) {

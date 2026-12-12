@@ -17,73 +17,67 @@
  */
 
 #include "kernel/arch/armv7/frame_bridge.hpp"
+#include "kernel/arch/armv7/isr.hpp"
+#include "kernel/arch/armv7/signal_frame.hpp"
 #include "kernel/arch/armv7/syscall_numbers.hpp"
 #include "kernel/arch/armv7/uart_input.hpp"
+#include "kernel/arch/armv7/user_seat.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/boot/print.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/signals.hpp"
-#include "kernel/syscall/sys_access.hpp"
-#include "kernel/syscall/sys_brk.hpp"
-#include "kernel/syscall/sys_chdir.hpp"
-#include "kernel/syscall/sys_clock.hpp"
-#include "kernel/syscall/sys_clone.hpp"
-#include "kernel/syscall/sys_close.hpp"
-#include "kernel/syscall/sys_exec.hpp"
-#include "kernel/syscall/sys_exit.hpp"
-#include "kernel/syscall/sys_fcntl.hpp"
-#include "kernel/syscall/sys_fork.hpp"
-#include "kernel/syscall/sys_fstat.hpp"
-#include "kernel/syscall/sys_futex.hpp"
-#include "kernel/syscall/sys_getcwd.hpp"
-#include "kernel/syscall/sys_getdents.hpp"
-#include "kernel/syscall/sys_getpid.hpp"
-#include "kernel/syscall/sys_getppid.hpp"
-#include "kernel/syscall/sys_getrandom.hpp"
-#include "kernel/syscall/sys_id.hpp"
-#include "kernel/syscall/sys_ioctl.hpp"
-#include "kernel/syscall/sys_itimer.hpp"
-#include "kernel/syscall/sys_kill.hpp"
-#include "kernel/syscall/sys_lseek.hpp"
-#include "kernel/syscall/sys_mmap.hpp"
-#include "kernel/syscall/sys_mprotect.hpp"
-#include "kernel/syscall/sys_msync.hpp"
-#include "kernel/syscall/sys_munmap.hpp"
-#include "kernel/syscall/sys_nanosleep.hpp"
-#include "kernel/syscall/sys_open.hpp"
-#include "kernel/syscall/sys_openat.hpp"
-#include "kernel/syscall/sys_pgrp.hpp"
-#include "kernel/syscall/sys_pipe.hpp"
-#include "kernel/syscall/sys_positioned.hpp"
-#include "kernel/syscall/sys_ppoll.hpp"
-#include "kernel/syscall/sys_prlimit.hpp"
-#include "kernel/syscall/sys_probe.hpp"
-#include "kernel/syscall/sys_read.hpp"
-#include "kernel/syscall/sys_readlink.hpp"
-#include "kernel/syscall/sys_sendfile.hpp"
-#include "kernel/syscall/sys_set_tid_address.hpp"
-#include "kernel/syscall/sys_signal.hpp"
-#include "kernel/syscall/sys_sigtimedwait.hpp"
-#include "kernel/syscall/sys_socket.hpp"
-#include "kernel/syscall/sys_stat.hpp"
-#include "kernel/syscall/sys_statx.hpp"
-#include "kernel/syscall/sys_uname.hpp"
-#include "kernel/syscall/sys_utimensat.hpp"
-#include "kernel/syscall/sys_wait.hpp"
-#include "kernel/syscall/sys_write.hpp"
-#include "kernel/syscall/sys_writev.hpp"
-#include "kernel/syscall/sys_yield.hpp"
+#include "kernel/syscall/fs/fd/sys_close.hpp"
+#include "kernel/syscall/fs/fd/sys_fcntl.hpp"
+#include "kernel/syscall/fs/fd/sys_ioctl.hpp"
+#include "kernel/syscall/fs/fd/sys_lseek.hpp"
+#include "kernel/syscall/fs/path/sys_access.hpp"
+#include "kernel/syscall/fs/path/sys_chdir.hpp"
+#include "kernel/syscall/fs/path/sys_getcwd.hpp"
+#include "kernel/syscall/fs/path/sys_getdents.hpp"
+#include "kernel/syscall/fs/path/sys_open.hpp"
+#include "kernel/syscall/fs/path/sys_openat.hpp"
+#include "kernel/syscall/fs/path/sys_readlink.hpp"
+#include "kernel/syscall/fs/path/sys_utimensat.hpp"
+#include "kernel/syscall/fs/stat/sys_fstat.hpp"
+#include "kernel/syscall/fs/stat/sys_stat.hpp"
+#include "kernel/syscall/fs/stat/sys_statx.hpp"
+#include "kernel/syscall/io/sys_positioned.hpp"
+#include "kernel/syscall/io/sys_read.hpp"
+#include "kernel/syscall/io/sys_sendfile.hpp"
+#include "kernel/syscall/io/sys_write.hpp"
+#include "kernel/syscall/io/sys_writev.hpp"
+#include "kernel/syscall/ipc/sys_futex.hpp"
+#include "kernel/syscall/ipc/sys_pipe.hpp"
+#include "kernel/syscall/ipc/sys_ppoll.hpp"
+#include "kernel/syscall/ipc/sys_socket.hpp"
+#include "kernel/syscall/mm/sys_brk.hpp"
+#include "kernel/syscall/mm/sys_mmap.hpp"
+#include "kernel/syscall/mm/sys_mprotect.hpp"
+#include "kernel/syscall/mm/sys_msync.hpp"
+#include "kernel/syscall/mm/sys_munmap.hpp"
+#include "kernel/syscall/proc/sys_clone.hpp"
+#include "kernel/syscall/proc/sys_exec.hpp"
+#include "kernel/syscall/proc/sys_exit.hpp"
+#include "kernel/syscall/proc/sys_fork.hpp"
+#include "kernel/syscall/proc/sys_id.hpp"
+#include "kernel/syscall/proc/sys_pgrp.hpp"
+#include "kernel/syscall/proc/sys_prlimit.hpp"
+#include "kernel/syscall/proc/sys_set_tid_address.hpp"
+#include "kernel/syscall/proc/sys_wait.hpp"
+#include "kernel/syscall/proc/sys_yield.hpp"
+#include "kernel/syscall/signal/sys_kill.hpp"
+#include "kernel/syscall/signal/sys_signal.hpp"
+#include "kernel/syscall/signal/sys_sigtimedwait.hpp"
+#include "kernel/syscall/syscall.hpp"
+#include "kernel/syscall/system/sys_getrandom.hpp"
+#include "kernel/syscall/system/sys_probe.hpp"
+#include "kernel/syscall/system/sys_uname.hpp"
+#include "kernel/syscall/time/sys_clock.hpp"
+#include "kernel/syscall/time/sys_itimer.hpp"
+#include "kernel/syscall/time/sys_nanosleep.hpp"
 #include "kernel/syscall/uaccess.hpp"
 
-namespace cinux::armv7 {
-void SeatReturnToKernel() __attribute__((noreturn));
-void SeatExit(unsigned long status) __attribute__((noreturn));
-bool SeatWorldActive();
-// PID1's syscall life ring: (user pc, pid|nr) pairs, oldest first. The
-// fault reporter dumps it so the first divergent call shows itself.
-}  // namespace cinux::armv7
-
-namespace cinux::armv7 {
+namespace {
 
 /// ARM EABI passes clone(flags, newsp, parent_tid, tls, child_tid)
 /// in r0-r4. The neutral handler expects child_tid in its fourth
@@ -102,10 +96,6 @@ long long HandleMmap2(const cinux::syscall::SyscallFrame& frame) {
     scaled.r9 <<= 12U;
     return cinux::syscall::HandleMmap(scaled);
 }
-
-}  // namespace cinux::armv7
-
-namespace {
 
 /// One neutral handler per number: the seated world's services run on
 /// the same bodies the x86 lane built.
@@ -201,7 +191,7 @@ const NeutralService kNeutralServices[] = {
     // EABI spells mmap with a page-granular offset under its own number;
     // the adapter scales it once and the neutral face sees bytes, as the
     // first port describes them.
-    {cinux::armv7::syscall_nr::kMmap2, &cinux::armv7::HandleMmap2},
+    {cinux::armv7::syscall_nr::kMmap2, &HandleMmap2},
     {cinux::armv7::syscall_nr::kMprotect, &cinux::syscall::HandleMprotect},
     {cinux::armv7::syscall_nr::kWritev, &cinux::syscall::HandleWritev},
     {cinux::armv7::syscall_nr::kSetTidAddress, &cinux::syscall::HandleSetTidAddress},
@@ -225,7 +215,7 @@ const NeutralService kNeutralServices[] = {
     // The clone face: the neutral body gates its own shapes and serves
     // the tid words, the stack and the thread mix; the port keeps no
     // thinner fork-only spelling of its own.
-    {cinux::armv7::syscall_nr::kClone, &cinux::armv7::HandleArmClone},
+    {cinux::armv7::syscall_nr::kClone, &HandleArmClone},
     {cinux::armv7::syscall_nr::kVfork, &cinux::syscall::HandleFork},
     {cinux::armv7::syscall_nr::kPoll, &cinux::syscall::HandlePoll},
     {cinux::armv7::syscall_nr::kPpoll, &cinux::syscall::HandlePpoll},

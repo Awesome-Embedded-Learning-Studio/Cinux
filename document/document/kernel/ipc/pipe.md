@@ -197,7 +197,7 @@ delete 的时机咱们也要看一眼。停在 pull 里的读者攥着自己的�
 
 ## 系统调用入口
 
-入口的号码是 22 与 293，`syscall.hpp` 里 kPipe 与 kPipe2 的注释把形状写明了，`pipe(fds)` 返回的一对描述符读端在前。派发表的事归 `syscall_dispatch.cpp` 管，HandlePipe 与 HandlePipe2 落的是同一个 `seat_pipe_pair`，两个入口的差别只在旗标，pipe2 的旗标字只认 `kOpenCloexec` 与 `kOpenNonblock`，混进别的位的话答的是 -EINVAL。两个旗标的白话咱们也补上，kOpenCloexec 是 x86_64 的 O_CLOEXEC，管的是 exec 成功时关不关这个描述符，kOpenNonblock 对应的是 O_NONBLOCK，管的是读写走不走非阻塞的门。
+入口的号码是 22 与 293，`syscall_numbers.hpp` 里 kPipe 与 kPipe2 的注释把形状写明了，`pipe(fds)` 返回的一对描述符读端在前。派发表的事归 `syscall_dispatch.cpp` 管，HandlePipe 与 HandlePipe2 落的是同一个 `seat_pipe_pair`，两个入口的差别只在旗标，pipe2 的旗标字只认 `kOpenCloexec` 与 `kOpenNonblock`，混进别的位的话答的是 -EINVAL。两个旗标的白话咱们也补上，kOpenCloexec 是 x86_64 的 O_CLOEXEC，管的是 exec 成功时关不关这个描述符，kOpenNonblock 对应的是 O_NONBLOCK，管的是读写走不走非阻塞的门。
 
 `seat_pipe_pair` 的检查顺序咱们跟着走。进门查的是用户指针，空指针或者越过了 `kUserAddressLimit` 的都答 -EFAULT，那个上限的值是 0x0000800000000000，也是用户地址的天花板。管子造不出来的话答 -ENOMEM。两个 FsNode 的标记造出来，读端的 opaque 是空，写端的 opaque 是 1，ino 写的都是 `identity()`，类型记的是 kFile。读端的名额领了出来，状态字带上旗标里的非阻塞位，访问模式落成的是只读，cloexec 照旗标的样子置好，上限用的是 `FileDescriptorLimit()` 读来的进程描述符上限。写端的领取紧跟在后面，状态字里多出的是 `kOpenWriteOnly`，访问模式落成的是只写。写端领不到、缓冲拷不动这两步的退法，咱们在前头走读 `seat_pipe_pair` 的时候已经走过一遍，答案咱们这里直接记：前者退名额折 -EMFILE，后者把两头的名额都退了、折 -EFAULT，拷成了的话答 0。
 
@@ -206,12 +206,12 @@ dup 与 dup2 的家也在 `sys_pipe.cpp` 里，咱们把它们的号码也念了
 ## 源码位置
 
 - `kernel/fs/pipe.hpp`、`kernel/fs/pipe.cpp` — Pipe、pull、push、push_available、try_push、读者写者的名册、kOps 表
-- `kernel/syscall/sys_pipe.hpp`、`kernel/syscall/sys_pipe.cpp` — 22 与 293 号入口、seat_pipe_pair、dup 与 dup2
+- `kernel/syscall/ipc/sys_pipe.hpp`、`kernel/syscall/ipc/sys_pipe.cpp` — 22 与 293 号入口、seat_pipe_pair、dup 与 dup2
 - `kernel/syscall/syscall.hpp` — 系统调用号、旗标常量与 errno 的名单
-- `kernel/syscall/sys_read.cpp`、`kernel/syscall/sys_write.cpp` — 1024 字节中转缓冲、非阻塞的门选择、信号与让出的重试圈
-- `kernel/syscall/sys_ppoll.cpp` — PollOpen 的管道分支与 POLLHUP
-- `kernel/syscall/sys_sendfile.cpp` — try_push 灌管道与 SIGPIPE 的补发
-- `kernel/syscall/sys_fcntl.cpp` — F_SETFL 对状态字的重排
+- `kernel/syscall/io/sys_read.cpp`、`kernel/syscall/io/sys_write.cpp` — 1024 字节中转缓冲、非阻塞的门选择、信号与让出的重试圈
+- `kernel/syscall/ipc/sys_ppoll.cpp` — PollOpen 的管道分支与 POLLHUP
+- `kernel/syscall/io/sys_sendfile.cpp` — try_push 灌管道与 SIGPIPE 的补发
+- `kernel/syscall/fs/fd/sys_fcntl.cpp` — F_SETFL 对状态字的重排
 - `kernel/fs/file_table.hpp`、`kernel/fs/file_table.cpp` — alloc、free、clone、duplicate_at、close_on_exec
 - `kernel/fs/open_file.hpp` — OpenFile 与析构里的 release 钩子
 - `kernel/proc/sync.hpp`、`kernel/proc/sync.cpp` — Semaphore、Spinlock、retire

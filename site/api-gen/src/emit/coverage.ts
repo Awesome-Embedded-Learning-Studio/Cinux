@@ -7,8 +7,7 @@ import type { ApiGroup, ApiSymbol, CoverageEntry } from '../model/symbol'
 
 const FUNCTION_KINDS = new Set(['function', 'slot', 'signal'])
 
-export function computeCoverage(groups: ApiGroup[], symbols: ApiSymbol[]): CoverageEntry[] {
-  const byId = new Map(symbols.map(s => [s.id, s]))
+export function computeCoverage(groups: ApiGroup[], byId: ReadonlyMap<string, ApiSymbol>): CoverageEntry[] {
   const out: CoverageEntry[] = []
 
   for (const group of groups) {

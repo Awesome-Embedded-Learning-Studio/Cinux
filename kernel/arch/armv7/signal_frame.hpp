@@ -1,6 +1,22 @@
+/**
+ * @file    signal_frame.hpp
+ * @brief   Linux ARM signal delivery and return frame layout.
+ * @author  Charliechen114514
+ * @date    2026-12-12
+ * @version 0.1
+ * @since   0.1.0
+ * @ingroup kernel_arch
+ * @copyright Copyright (c) 2026
+ */
+
 #pragma once
 
-#include "kernel/arch/armv7/frame_bridge.hpp"
+namespace cinux::syscall {
+struct SyscallFrame;
+
+/// ARM legacy sigreturn: the ucontext starts directly at sp.
+long long HandleArmSigreturn(const SyscallFrame& frame);
+}  // namespace cinux::syscall
 
 namespace cinux::arch {
 
@@ -19,27 +35,10 @@ static_assert(__builtin_offsetof(ArmSignalFrame, regs) == 160);
 static_assert(__builtin_offsetof(ArmSignalFrame, mask) == 232);
 static_assert(sizeof(ArmSignalFrame) == 880);
 
-inline void SaveSignalRegisters(const syscall::SyscallFrame& frame, ArmSignalFrame& image) {
-    UserTrap trap{};
-    frame::Store(frame, trap);
-    const unsigned long* words = &trap.r0;
-    for (unsigned int i = 0; i < 13; ++i) image.regs[i] = words[i];
-    image.regs[13] = trap.sp;
-    image.regs[14] = trap.user_lr;
-    image.regs[15] = trap.lr;
-    image.regs[16] = trap.spsr;
-}
+/** @brief Save the caller's integer registers for a signal handler. */
+void SaveSignalRegisters(const syscall::SyscallFrame& frame, ArmSignalFrame& image);
 
-inline void RestoreSignalRegisters(const ArmSignalFrame& image, syscall::SyscallFrame& frame) {
-    UserTrap trap{};
-    unsigned long* words = &trap.r0;
-    for (unsigned int i = 0; i < 13; ++i) words[i] = image.regs[i];
-    trap.sp = image.regs[13];
-    trap.user_lr = image.regs[14];
-    trap.lr = image.regs[15];
-    trap.spsr = image.regs[16];
-    frame::Load(trap, frame);
-    frame.rax = trap.r0;
-}
+/** @brief Restore the user registers when a signal handler returns. */
+void RestoreSignalRegisters(const ArmSignalFrame& image, syscall::SyscallFrame& frame);
 
 }  // namespace cinux::arch

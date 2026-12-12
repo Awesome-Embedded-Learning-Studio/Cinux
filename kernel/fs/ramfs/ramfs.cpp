@@ -36,7 +36,7 @@
 #include "kernel/fs/vfs.hpp"
 #include "kernel/proc/credentials.hpp"
 #include "kernel/proc/sync.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 
 namespace cinux::fs {
@@ -54,7 +54,7 @@ struct RamNode : DirNode<RamNode> {
     base::RefCount<>                 references;
     bool                             linked = true;
     std::uint32_t                    mode = kFsFileMode, uid = 0, gid = 0;
-    unsigned long long               atime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    unsigned long long               atime = time::RealtimeNanoseconds() / 1000000000ULL;
     unsigned long long               mtime = atime;
     unsigned long long               ctime = atime;
 
@@ -68,7 +68,7 @@ struct RamNode : DirNode<RamNode> {
 namespace {
 
 void changed(RamNode& node) {
-    node.mtime = node.ctime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    node.mtime = node.ctime = time::RealtimeNanoseconds() / 1000000000ULL;
 }
 
 bool name_is_new(std::string_view name) {
@@ -237,7 +237,7 @@ base::Result<void> RamFs::chmod(FsNode handle, unsigned mode) {
         mode &= ~02000U;
     }
     node->mode  = (node->mode & 0170000U) | (mode & 07777U);
-    node->ctime = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    node->ctime = time::RealtimeNanoseconds() / 1000000000ULL;
     return {};
 }
 base::Result<void> RamFs::set_times(FsNode handle, const fs::FsTimes& times) {
@@ -255,7 +255,7 @@ base::Result<void> RamFs::set_times(FsNode handle, const fs::FsTimes& times) {
             return base::KernelError::kPermissionDenied;
         }
     }
-    const auto now = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    const auto now = time::RealtimeNanoseconds() / 1000000000ULL;
     if (times.set_atime) {
         node->atime = static_cast<unsigned long long>(times.atime);
     }
@@ -383,7 +383,7 @@ base::Result<void> RamFs::unlink(std::string_view path) {
         return base::KernelError::kDirectoryNotEmpty;
     }
     changed(*kDir);
-    kVictim->ctime  = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    kVictim->ctime  = time::RealtimeNanoseconds() / 1000000000ULL;
     kVictim->linked = false;
     kVictim->release_ref();
     return {};
@@ -450,7 +450,7 @@ base::Result<unsigned long> RamFs::read(FsNode node, unsigned long offset, void*
     }
     const unsigned long kBytes = base::math::Min(count, kFile->size - offset);
     base::CopyBytes(sink, kFile->data.get() + offset, kBytes);
-    const auto now = syscall::RealtimeNanoseconds() / 1000000000ULL;
+    const auto now = time::RealtimeNanoseconds() / 1000000000ULL;
     if (kBytes != 0 && (kFile->atime <= kFile->mtime || kFile->atime <= kFile->ctime ||
                         (now >= kFile->atime && now - kFile->atime >= 86400))) {
         kFile->atime = now;

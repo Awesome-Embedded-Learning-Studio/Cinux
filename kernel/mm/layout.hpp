@@ -44,7 +44,7 @@ using cinux::arch::space::IsDirectMap;
 using cinux::arch::space::IsKernelHalf;
 
 /** @brief Null-trap guard: user mappings never start below this address. */
-using cinux::arch::space::kUserNullTop;
+constexpr unsigned long kUserNullTop = 64_KiB;
 /** @brief Fixed load base for the dynamic interpreter a PT_INTERP names. */
 using cinux::arch::space::kUserInterpreterBase;
 /** @brief Floor for a position-independent main image's load bias. */
@@ -54,11 +54,11 @@ using cinux::arch::space::kUserBrkMmapSplit;
 /** @brief Default top of the mmap area; allocations grow down from here. */
 using cinux::arch::space::kUserMmapTop;
 /** @brief Upper edge of the default main stack; the page above stays unmapped. */
-using cinux::arch::space::kUserStackTop;
+constexpr unsigned long kUserStackTop = kUserTop - arch::page::kSize;
 /** @brief How far the main stack may grow down from its top. */
-using cinux::arch::space::kUserStackBytes;
+constexpr unsigned long kUserStackBytes = 1_MiB;
 /** @brief Lower edge of the stack's registered range, guard page included. */
-using cinux::arch::space::kUserStackBottom;
+constexpr unsigned long kUserStackBottom = kUserStackTop - kUserStackBytes - arch::page::kSize;
 
 static_assert(kUserStackTop + cinux::arch::page::kSize == kUserTop,
               "one guard page separates the stack top from user top");

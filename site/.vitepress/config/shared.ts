@@ -1,4 +1,4 @@
-import type { PageData } from 'vitepress'
+import type { HeadConfig, PageData } from 'vitepress'
 import withDrawio from '@dhlx/vitepress-plugin-drawio'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -24,10 +24,8 @@ export function withSharedDrawio(config: any) {
   })
 }
 
-// 单一 markdown 配置来源:config/index.ts(dev/单体构建)和 scripts/build.ts
-// 分卷构建的临时 config 都从这里取,改 markdown 只改这一处。
-// (对齐上游 Tutorial_AwesomeModernCPP 的 shared.ts 架构)
-export const sharedMarkdown = {
+// 单体与分卷构建使用同一套 Markdown 插件和主题。
+const sharedMarkdown = {
   lineNumbers: true,
   math: (config.plugins.math ?? false) as boolean,
   // ld(GNU linker script)、nasm(NASM 汇编)不在 Shiki 默认 bundle,
@@ -48,7 +46,7 @@ export const sharedMarkdown = {
 // './VPLocalSearchBox.vue' 这一 specifier 引用,alias 指到我们的覆盖版
 // (索引构建+查询挪进 Web Worker,修搜索卡顿)。
 // index.ts(dev/单体 build)与分卷构建的临时 config 都要用,单一来源防漏改。
-export const localSearchBoxAlias = {
+const localSearchBoxAlias = {
   './VPLocalSearchBox.vue': fileURLToPath(
     new URL('../theme/components/VPLocalSearchBox.vue', import.meta.url)
   ),
@@ -58,7 +56,7 @@ export const localSearchBoxAlias = {
 // 1) 分卷构建把 md 复制到临时目录,VitePress 对副本跑 git log 拿不到历史,
 //    用 document/ 下真实源文件的提交时间覆盖 lastUpdated(详见 git-timestamp.ts)
 // 2) 翻页邻居注入:构建期从 document/ 全量序列里查表,写进 frontmatter.docNav
-export async function applySharedPageData(pageData: PageData): Promise<void> {
+async function applySharedPageData(pageData: PageData): Promise<void> {
   const ms = getGitTimestampMs(pageData.relativePath)
   if (ms) {
     pageData.lastUpdated = ms
@@ -126,10 +124,10 @@ function attachDocNav(pageData: PageData): void {
 }
 
 // 首屏立即应用字号档(与 FontSizeSwitcher.vue 的 STORAGE_KEY 一致),防刷新闪烁
-export const FONT_SIZE_SCRIPT = `(function(){try{var s=localStorage.getItem('vp-font-size')||'normal';if(s!=='xxsmall'&&s!=='small'&&s!=='normal'&&s!=='large'&&s!=='xxlarge'){s='normal';}document.documentElement.dataset.fontSize=s;}catch(e){}})()`
+const FONT_SIZE_SCRIPT = `(function(){try{var s=localStorage.getItem('vp-font-size')||'normal';if(s!=='xxsmall'&&s!=='small'&&s!=='normal'&&s!=='large'&&s!=='xxlarge'){s='normal';}document.documentElement.dataset.fontSize=s;}catch(e){}})()`
 
 // 首屏立即应用侧栏宽度(左导航+右大纲),防刷新闪烁。key 与 ResizableSidebar.vue 一致
-export const SIDEBAR_WIDTH_SCRIPT = `(function(){try{var w=parseInt(localStorage.getItem('vp-sidebar-width'));if(!w||w<200||w>480){w=240;}document.documentElement.style.setProperty('--vp-sidebar-width',w+'px');var a=parseInt(localStorage.getItem('vp-aside-width'));if(!a||a<180||a>360){a=256;}document.documentElement.style.setProperty('--vp-aside-width',a+'px');}catch(e){}})()`
+const SIDEBAR_WIDTH_SCRIPT = `(function(){try{var w=parseInt(localStorage.getItem('vp-sidebar-width'));if(!w||w<200||w>480){w=240;}document.documentElement.style.setProperty('--vp-sidebar-width',w+'px');var a=parseInt(localStorage.getItem('vp-aside-width'));if(!a||a<180||a>360){a=256;}document.documentElement.style.setProperty('--vp-aside-width',a+'px');}catch(e){}})()`
 
 // ── 本地搜索:渲染缓存 ─────────────────────────────────────────
 // 723 篇 md 全量重渲很慢;把「渲染成 HTML 后的搜索索引片段」按内容哈希落盘,
@@ -192,4 +190,43 @@ export const localSearchOptions = {
     scheduleSearchRenderFlush()
     return bundle[key]
   },
+}
+
+/** 单体构建使用默认 public 目录，分卷构建显式指定主站的静态资源目录。 */
+export function sharedSiteOptions(publicDir?: string) {
+  return {
+    vue: {
+      template: {
+        compilerOptions: {
+          // mermaid/katex 的自定义元素
+          isCustomElement: (tag: string) => tag.includes('-') || tag.includes('.'),
+        },
+      },
+    },
+
+    head: [
+      ['link', { rel: 'icon', href: config.favicon || `${config.base}favicon.svg` }],
+      ['meta', { name: 'theme-color', content: '#F5FAF8' }],
+      ['meta', { name: 'theme-color', content: '#0B1512', media: '(prefers-color-scheme: dark)' }],
+      ['script', {}, FONT_SIZE_SCRIPT],
+      ['script', {}, SIDEBAR_WIDTH_SCRIPT],
+    ] as HeadConfig[],
+
+    markdown: sharedMarkdown,
+
+    transformPageData: applySharedPageData,
+
+    vite: {
+      resolve: {
+        alias: localSearchBoxAlias,
+      },
+      ...(publicDir ? { publicDir } : {}),
+      build: {
+        chunkSizeWarningLimit: 5000,
+      },
+      ssr: {
+        external: ['mermaid'],
+      },
+    },
+  }
 }

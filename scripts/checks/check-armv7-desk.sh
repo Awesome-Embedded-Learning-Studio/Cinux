@@ -12,6 +12,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "${here}/../.." && pwd)"
 build="${CINUX_ARM_BUILD:-${repo}/build-armv7}"
+mkdir -p "${build}" || exit 1
 image="${CINUX_ARM_DESK_IMG:-${build}/boot/native-build.ext2}"
 shot="${CINUX_ARM_DESK_SHOT:-${build}/armv7-desk.ppm}"
 shot2="${CINUX_ARM_DESK_PAIR_SHOT:-${build}/armv7-desk-pair.ppm}"
@@ -23,11 +24,12 @@ settle="${CINUX_ARM_DESK_DELAY:-24}"
 # redirect all have to survive for its answer to reach the screen.
 command_text="${CINUX_ARM_DESK_TEXT:-ls / | head -2}"
 seconds="${CINUX_ARM_RUN_SECONDS:-50}"
+python="${CINUX_PYTHON_EXECUTABLE:-python3}"
 
 echo '== armv7 desk lane =='
 # Same lock as the init check: configure and build serialize against
 # every other lane member touching this build directory.
-flock "${build}/build.lock" cmake -S "${repo}" -B "${build}" >/dev/null
+flock "${build}/build.lock" cmake -S "${repo}" -B "${build}" -DCINUX_ARCHITECTURE=armv7 >/dev/null
 # The desk and the volume both ride the build graph: the overlay stage
 # copies the desk onto the buildroot card, and the GUI trace dtb says
 # CINUX_SESSION=gui-trace so the card's desktop script lights the desk
@@ -36,15 +38,15 @@ build_log="${build}/check-armv7-desk.build.log"
 # The flock serializes this build against the init check's build:
 # parallel ctest runs both scripts on one build directory, and two
 # builders would race on build.ninja.
-if ! flock "${build}/build.lock" cmake --build "${build}" --target vesper_desk buildroot_volume arm_init_gui_trace_dtb \
+if ! flock "${build}/build.lock" cmake --build "${build}" --target arm_image buildroot_volume arm_init_gui_trace_dtb \
         >"${build_log}" 2>&1; then
     echo "[check-armv7-desk] build failed, tail of ${build_log}:" >&2
     tail -n 40 "${build_log}" >&2
     exit 1
 fi
 
-log="${CINUX_ARM_DESK_LOG:-$(mktemp /tmp/cinux-armv7-desk.XXXXXX.log)}"
-qmp="$(mktemp -d /tmp/cinux-desk-qmp.XXXXXX)/qmp"
+log="${CINUX_ARM_DESK_LOG:-$(mktemp "${build}/cinux-armv7-desk.XXXXXX.log")}"
+qmp="$(mktemp -d "${build}/cinux-desk-qmp.XXXXXX")/qmp"
 # QMP pipes need no socket bind permission in a restricted runner.
 mkfifo "${qmp}.in" "${qmp}.out"
 # One exit door for both duties: the lane restores the default art, and
@@ -81,8 +83,8 @@ type_text() {
 ( until grep -aq 'vesper-fbdev: running' "${log}" 2>/dev/null; do sleep 0.2; done; \
   sleep 1; type_text "${command_text}"; \
   for _ in $(seq 1 60); do grep -aq 'pty=' "${log}" 2>/dev/null && break; sleep 0.2; done ) |
-    TMPDIR="${build}" timeout "$((settle + seconds))" "$(command -v qemu-system-arm)" \
-        -M mcimx6ul-evk \
+    TMPDIR="${build}" timeout "$((settle + seconds))" "${CINUX_ARM_QEMU:-qemu-system-arm}" \
+        -accel tcg -M mcimx6ul-evk \
         -kernel "${build}/kernel/arch/armv7/arm.elf" \
         -device "loader,file=${build}/armv7-init-gui-trace.dtb,addr=0x81000000,force-raw=on" \
         -drive "file=${image},if=sd,format=raw,snapshot=on" \
@@ -178,7 +180,7 @@ fi
 # to sit in the window's new box, and the box it left has to show the
 # desk's ground instead. The window frame moves by the drag's own delta.
 if [ -f "${shot}" ]; then
-    if verdict="$(python3 "${here}/count-terminal-ink.py" "${shot}")"; then
+    if verdict="$("$python" "${here}/count-terminal-ink.py" "${shot}")"; then
         printf '%s\n' "${verdict}" | sed 's/^/  /'
         printf '  terminal text on screen after the drag: present\n'
     else
@@ -197,7 +199,7 @@ if [ -f "${shot}" ]; then
     fi
     # Two windows at once: the About frame's title bar is the theme's
     # gold, at its own fixed place, beside the terminal's dark box.
-    if bar="$(python3 "${here}/count-terminal-ink.py" "${shot2}" \
+    if bar="$("$python" "${here}/count-terminal-ink.py" "${shot2}" \
               --box 162,52,428,64 --color 201,138,45)"; then
         printf '%s\n' "${bar}" | sed 's/^/  /'
         printf '  a second window beside the terminal: present\n'
@@ -208,7 +210,7 @@ if [ -f "${shot}" ]; then
     fi
     # And the close button has to take it away again, leaving the terminal
     # behind: the same gold box now empty, the dark box still carrying text.
-    if gone="$(python3 "${here}/count-terminal-ink.py" "${shot3}" \
+    if gone="$("$python" "${here}/count-terminal-ink.py" "${shot3}" \
                --box 162,52,428,64 --color 201,138,45)"; then
         printf '%s\n' "${gone}" | sed 's/^/  /'
         printf '  the closed window is gone: MISSING (its bar is still there)\n' >&2
@@ -217,7 +219,7 @@ if [ -f "${shot}" ]; then
         printf '%s\n' "${gone}" | sed 's/^/  /'
         printf '  the closed window is gone: present\n'
     fi
-    if python3 "${here}/count-terminal-ink.py" "${shot3}" >/dev/null 2>&1; then
+    if "$python" "${here}/count-terminal-ink.py" "${shot3}" >/dev/null 2>&1; then
         printf '  the terminal survived the close: present\n'
     else
         printf '  the terminal survived the close: MISSING\n' >&2

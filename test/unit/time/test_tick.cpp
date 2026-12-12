@@ -83,7 +83,7 @@ int main() {
     return cinux::test::RunAll();
 }
 
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/syscall/time/sys_clock.hpp"
 TEST("clock: raw boot and coarse IDs are supported and CPU clocks are explicit probes") {
     for (const auto id : {0ULL, 1ULL, 4ULL, 5ULL, 6ULL, 7ULL}) {
         ASSERT_EQ(cinux::syscall::ClockIdError(id), 0);

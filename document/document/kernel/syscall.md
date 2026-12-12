@@ -4,9 +4,9 @@
 
 这一页咱们把 ring 3 向内核求助的那层编号接口完整地走一遍。用户程序放号码的格子是 rax，排参数的是 rdi 到 r9，做完了这些，一条 syscall 指令就把任务送进了内核，内核按号码查表、把该干的活干完，干完之后的返回值落回 rax。编号的约定、进出的汇编、帧的摆法、分发的挂表、用户指针的搬运、阻塞时的让出、出口顺路的信号交付，全在咱们这一页的范围里，实现的住处是 `kernel/syscall/` 与 `kernel/arch/x86_64/syscall.S` 两处。
 
-约定的基座是三条，号码跟 Linux x86_64、寄存器跟 Linux x86_64、错误以负的 errno（错误号，libc 按它设置自己的 errno 变量）回去。照 `syscall.hpp` 文件头注释的说法，未来的 musl 与它背后的整个 rootfs，对上面三条是不问自取的，所以静态链接的 musl 程序按这套号码原样发调用，咱们也就不需要替 busybox 与 shell 做任何的适配。
+约定的基座是三条，号码跟 Linux x86_64、寄存器跟 Linux x86_64、错误以负的 errno（错误号，libc 按它设置自己的 errno 变量）回去。照 `syscall_numbers.hpp` 里对编号的说明，未来的 musl 与它背后的整个 rootfs，对上面三条是不问自取的，所以静态链接的 musl 程序按这套号码原样发调用，咱们也就不需要替 busybox 与 shell 做任何的适配。
 
-分发表的 C++ 侧住在 `kernel/syscall/`，架构目录里的汇编咱们只见到 `syscall.S` 一份，表是 440 个槽位的编译期数组。它怎么登记、怎么填表，咱们到挂表与分发一节细看。
+x86_64 的分发表和 `syscall.S` 都住在 `kernel/arch/x86_64/`，两端共用的处理函数在 `kernel/syscall/`，表是 440 个槽位的编译期数组。它怎么登记、怎么填表，咱们到挂表与分发一节细看。
 
 兄弟页的分工咱们在开头摆好。fork、clone、execve 与 wait 的入口细节归 [进程的复制与替换](proc/fork_exec.md)，pid、tgid、进程组与会话的号码语义归 [任务的身份](proc/pid.md)，futex 与锁族的停车归 [同步原语](proc/sync.md)，yield 背后的挑选归 [进程与调度器](proc/process_and_scheduler.md)。这一页只讲系统调用层自己的机制，几族的入口咱们各挑代表读，族内的细节都留在各自的页面里。
 
@@ -114,19 +114,19 @@ static_assert(sizeof(SyscallFrame) == 128, "sixteen quadwords of frame");
 
 咱们挑两个摆法上的决定说清来由，头文件的注释都写了。user_rsp 坐在 +0 的位置，而不是只待在 gs:8 里，因为 gs:8 是中转的座位，下一任任务一进门就把它占了，出口装回栈的时候靠的是帧本身，帧里存的那个才是靠得住的。第二个决定是全量寄存器的上帧，注释给的来由是信号交付，信号交付的改写是整帧的，改写完的任务就直接回到了 ring 3，帧就是任务停在内核里的用户寄存器文件本体。顺带的还有一句，帧指针存在了 gs:24，fork 从那里把父亲被中断时的整帧读走，孩子栈面上的第一帧也就照它摆了，这一路的细节在 fork_exec 页。
 
-处理函数的脸面咱们在 `syscall_internal.hpp` 里对过，它是统一的，定义的 Handler 拿的是 `const SyscallFrame&`，返回的是 long long。注释把权限的边界写明了，表面对外许诺的是只读，绝大多数处理函数是只读不写的，合法改写帧的只有 exec 与 sigreturn 两个，它们在自己的函数体里拿回了可写，分发表对其余函数的只读许诺就守住了。摆放的惯例是系统调用一份文件，sys_read.cpp 的旁边配 sys_read.hpp，各家的私有帮手住在自己的编译单元里，跨了文件的只有 Word 别名、Handler 与几个公共帮手，它们的家都在 `syscall_internal.hpp` 里。
+x86_64 的 `Handler` 在 `syscall_dispatch.cpp` 里定义，拿的是 `const SyscallFrame&`，返回的是 `long long`。一般的处理函数只读这份帧，exec 和 sigreturn 才会改写它。处理函数按职责分目录，原始参数的 `Word` 别名在 `user_range.hpp` 里。
 
 帧里的 r10、r8、r9 三个槽现在也有人读，mmap 的 flags、fd、offset 取的就是 r10、r8、r9，rt_sigaction 的 sigset 长度读的也是 r10。结构体注释里给 r10 与 r8、r9 标上的 “unserved yet” 已经是旧话了，代码已经走在注释的前面了，咱们按代码记录。
 
 ## 挂表与分发
 
-挂表的本体在 `kernel/syscall/syscall_dispatch.cpp`，写法是分两段的，咱们跟着登记与填表两段走。一份 kRows 的 constexpr 数组把号码与处理函数成对登记，一个 constexpr 的 lambda 遍历它，把 440 个槽位的 std::array 填出来，登记过的槽坐着函数指针，没登记的槽是 nullptr。
+挂表的本体在 `kernel/arch/x86_64/syscall_dispatch.cpp`，写法是分两段的，咱们跟着登记与填表两段走。一份 kRows 的 constexpr 数组把号码与处理函数成对登记，一个 constexpr 的 lambda 遍历它，把 440 个槽位的 std::array 填出来，登记过的槽坐着函数指针，没登记的槽是 nullptr。
 
 ```cpp
-// kernel/syscall/syscall_dispatch.cpp
+// kernel/arch/x86_64/syscall_dispatch.cpp
 extern "C" long long InvokeSyscall(cinux::syscall::SyscallFrame& frame) {
     const unsigned long long kNumber = frame.rax;
-    if (kNumber >= cinux::syscall::kSyscallCount || kHandlers[kNumber] == nullptr) {
+    if (kNumber >= kSyscallCount || kHandlers[kNumber] == nullptr) {
         cinux::print::Println("[kern] syscall %llu unserved", kNumber);
         return -cinux::syscall::kEnosys;
     }
@@ -164,13 +164,13 @@ InvokeSyscall 是 C 侧的接活口，汇编把帧指针交到了它手里。号
 
 ## 用户指针：范围检查与搬运
 
-用户给的每一个指针都是不可信的数，内核碰它们之前要过的手续咱们数出来是两道。第一道手续查的是范围，`syscall_internal.hpp` 里的 UserRangeReadable 与 UserRangeWritable 是同一对条件，区间是非空的、起点是非零的、长度是不回绕的，起点的上限是 `kUserAddressLimit`（`0x0000800000000000`，用户半区的上界）。头文件注释把这层检查的能耐与限度都写了，它管的是边界，翻译的事归缺页的路径，指着空洞的指针照样会走到缺页的路径上去，这对函数担保的是内核的字不会被碰、计数器不会被绕回负数。
+用户给的每一个指针都是不可信的数，内核碰它们之前要过的手续咱们数出来是两道。第一道手续查的是范围，`user_range.hpp` 声明的 UserRangeReadable 与 UserRangeWritable 是同一对条件，区间是非空的、起点是非零的、长度是不回绕的，起点的上限是 `kUserAddressLimit`（x86_64 为 `0x0000800000000000`，ARMv7 为 `0x80000000`）。头文件注释把这层检查的能耐与限度都写了，它管的是边界，翻译的事归缺页的路径，指着空洞的指针照样会走到缺页的路径上去，这对函数担保的是内核的字不会被碰、计数器不会被绕回负数。
 
 第二道手续管的是搬运，咱们把 CopyFromUser 与 CopyToUser 的路径读一遍，它们走的路是同一套。uaccess 的两个文件管着内核与用户内存之间的每一字节，零长度的搬运直接算成功，范围检查过了关，后头跑的是一条 rep movsb（串搬运指令），内联汇编按开窗与否写了两份，两份各往异常表里埋了一对项。异常表是内核里成对登记出错点与修复口的表，搬运走到半路缺了页，落点就是配对的修复口，也就是埋下的一对项里的 fixup 字，它做的是把开着的窗关上、把判决清零，正常的出口与修复的出口在后头汇合。输出操作数装回来的地方是硬件走过的寄存器，搬到了多远调用方是看得到的，不过每个调用方都把弹回来的搬运当失败处理（uaccess.cpp 注释口径）。
 
 窗说的是 SMAP，开窗的资格咱们问的是 CPUID。stac 与 clac 在没有 SMAP 的处理器上会触发 #UD（非法指令异常），引导步里 ArmWindows(HasSmap()) 的回答存进 DoorState，搬运的时候看的就只有那个存下来的回答。纪律写在 uaccess.hpp 的注释里，窗口绝不横跨任何会阻塞或者调度的路段，要开的就开、搬完就关，等待的路段排在窗关了之后。
 
-路径类的系统调用还共用一条走廊，CopyUserPath 把路径从 ring 3 抄进内核的存储，FoldUserPath 与 FoldUserPathAt 多做的是折叠，折叠的规则是单点去掉、双点弹上去一层，相对名落在调用任务的工作目录底下，输出按 fs::kFsPathMax 的容量给（`syscall_internal.hpp` 注释口径）。内核给用户指针的许诺就落在上面两道手续的组合上，咱们两道都认过了。
+路径类的系统调用还共用一条走廊，CopyUserPath 把路径从 ring 3 抄进内核的存储，FoldUserPath 多做的是折叠，折叠的规则是单点去掉、双点弹上去一层，相对名落在调用任务的工作目录底下，输出按 fs::kFsPathMax 的容量给。`ResolveUserPathAt` 只从用户空间读一次路径。遇到绝对路径或 AT_FDCWD，它照常折叠；遇到打开的目录描述符，它保留相对名交给后端。内核给用户指针的许诺就落在上面两道手续的组合上，咱们两道都认过了。
 
 ## 阻塞的公共形状：让出循环
 
@@ -180,7 +180,7 @@ InvokeSyscall 是 C 侧的接活口，汇编把帧指针交到了它手里。号
 
 中转缓冲的另一面咱们照实记下，一次 read 交出去的最多是 1024 字节，调用方要更多的话就再发一次调用。这不是 POSIX 对 read 的许诺。现在的实现拿缓冲换的是隔离，缓冲换来的保证写在 sys_read.cpp 的注释里，后端永远不见 ring 3 的地址。
 
-时钟族的底座是两个数，咱们把它们认一遍。机器里有 HPET 的时候 MonotonicNanoseconds 问的是 HPET，没有的话就拿 Tick 的计数乘成纳秒，一拍的长度是 10 ms，折成纳秒的话是一千万。Realtime 是开机那刻的墙上时间加单调增量，而墙上时间只问过 RTC（实时钟芯片）一次，`sys_clock.cpp` 的注释交代了原因，硬件的读取慢，墙从那之后就只管往前走了。
+时钟族的底座是两个数，咱们把它们认一遍。机器里有 HPET 的时候 MonotonicNanoseconds 问的是 HPET，没有的话就拿 Tick 的计数乘成纳秒，一拍的长度是 10 ms，折成纳秒的话是一千万。Realtime 是开机那刻的墙上时间加单调增量，而墙上时间只问过 RTC（实时钟芯片）一次，两种时间都由 `kernel/time/clock.cpp` 提供，系统调用只管选钟和写回用户记录。
 
 睡眠这一类的公共工具都在 `wait_time` 里，咱们挨个认。ReadTimespec 把用户空间的 timespec 抄进内核并当场校验，秒为负、纳秒为负、纳秒过界（到了十亿）都答 -EINVAL，失败时调用方的状态一个字都没动。ReadWaitDeadline 把可选的超时译成单调钟上的截止期，空指针的意思是无限期，译出来的是最大的无符号字。MillisecondDeadline 是给 poll 族用的，做的是同一种翻译，对象是有符号的毫秒数，负数在它那里的意思就是无限期。
 
@@ -196,13 +196,15 @@ InvokeSyscall 写完 rax 之后还有的一问，咱们在这里细读，问的�
 
 ## 源码位置
 
-- `kernel/syscall/syscall.hpp` — 编号表 SyscallNr、errno 词汇、SyscallFrame、SyscallStat 与 dirent64 的布局承诺、flags 词汇表
-- `kernel/syscall/syscall_internal.hpp` — Handler 面、UserRangeReadable/Writable、路径走廊、LiveSlot 的声明
-- `kernel/syscall/syscall_dispatch.cpp` — kRows 挂表、kHandlers 编译期数组、InvokeSyscall
+- `kernel/arch/x86_64/syscall_numbers.hpp` — x86_64 编号表 SyscallNr
+- `kernel/syscall/syscall.hpp` — errno 词汇、SyscallFrame、SyscallStat 与 dirent64 的布局承诺、flags 词汇表
+- `kernel/syscall/user_range.hpp` — UserRangeReadable/Writable
+- `kernel/syscall/syscall_internal.hpp` — 路径走廊、LiveSlot 的声明
+- `kernel/arch/x86_64/syscall_dispatch.cpp` — kRows 挂表、kHandlers 编译期数组、InvokeSyscall
 - `kernel/syscall/sys_common.cpp` — ErrnoFrom、CurrentTask、LiveSlot、FileDescriptorLimit
 - `kernel/syscall/uaccess.hpp`、`kernel/syscall/uaccess.cpp` — CopyFromUser/CopyToUser、SMAP 窗口、异常表修复
-- `kernel/syscall/wait_time.hpp`、`kernel/syscall/wait_time.cpp` — timespec 校验与截止期翻译
-- `kernel/syscall/sys_*.cpp` 与同名 hpp — 一调用一份的实现，本页读过的代表是 sys_read、sys_write、sys_getpid、sys_gettid、sys_yield、sys_mmap、sys_signal、sys_clock、sys_nanosleep、sys_probe
+- `kernel/syscall/time/wait_time.hpp`、`kernel/syscall/time/wait_time.cpp` — timespec 校验与截止期翻译
+- `kernel/syscall/**/sys_*.cpp` 与同名 hpp — 按职责分组的实现，本页读过的代表是 sys_read、sys_write、sys_id、sys_yield、sys_mmap、sys_signal、sys_clock、sys_nanosleep、sys_probe
 - `kernel/arch/x86_64/syscall.S` — SyscallEntry 与 ForkChildEntry
 - `kernel/arch/x86_64/usermode.cpp` — EnableFastSystemCalls 与 STAR 的折叠
 - `kernel/arch/x86_64/per_cpu.hpp` — gs:0、gs:8、gs:16、gs:24 四个槽的语义

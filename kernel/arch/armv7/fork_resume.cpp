@@ -18,14 +18,11 @@
 
 #include "cinux/memory.hpp"
 #include "cinux/ptr.hpp"
+#include "kernel/arch/armv7/isr.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/arch/context.hpp"
 #include "kernel/proc/fork.hpp"
 #include "kernel/proc/task.hpp"
-
-namespace cinux::arch {
-extern "C" cinux::arch::UserTrap* g_current_trap;
-}
 
 extern "C" void SeatForkChildEntry();
 extern "C" unsigned long ReadUserLr();
@@ -42,7 +39,7 @@ void PrepareForkResume(Task& child, const Task& parent, unsigned long long frame
     static_cast<void>(frame_address);
     const unsigned long kFrame = static_cast<unsigned long>(stack_top) - sizeof(cinux::arch::UserTrap);
     auto* const kImage = cinux::base::PtrAt<cinux::arch::UserTrap>(kFrame);
-    cinux::base::CopyBytes(kImage, cinux::arch::g_current_trap, sizeof(cinux::arch::UserTrap));
+    cinux::base::CopyBytes(kImage, &armv7::CurrentTrap(), sizeof(arch::UserTrap));
     kImage->r0 = 0;  // the child's fork answer
     child.ctx      = arch::CpuContext{};
     child.ctx.sp   = kFrame;

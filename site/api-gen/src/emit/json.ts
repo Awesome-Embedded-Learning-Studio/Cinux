@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ApiBundle } from '../model/symbol'
 
-export function serializeBundle(bundle: ApiBundle): string {
+function serializeBundle(bundle: ApiBundle): string {
   return JSON.stringify(bundle, null, 2) + '\n'
 }
 

@@ -7,10 +7,8 @@
 #include "kernel/boot/boot_info.hpp"
 #include "kernel/boot/print.hpp"
 #include "kernel/console/screen.hpp"
-#include "kernel/platform/firmware.hpp"
 #include "kernel/drivers/ahci/ahci.hpp"
 #include "kernel/drivers/device/device.hpp"
-#include "kernel/platform/clock.hpp"
 #include "kernel/drivers/keyboard/keyboard.hpp"
 #include "kernel/drivers/mouse/ps2_mouse.hpp"
 #include "kernel/drivers/net/e1000.hpp"
@@ -30,7 +28,6 @@
 #include "kernel/proc/fault_resolve.hpp"
 #include "kernel/proc/lockdep.hpp"
 #include "kernel/syscall/uaccess.hpp"
-#include "kernel/time/tick.hpp"
 
 namespace cinux::init {
 
@@ -122,7 +119,7 @@ constexpr InitStep kInitSteps[] = {
     {
         .name = "tick",
         .run  = +[](const BootInfo* info) -> const BootInfo* {
-            time::Tick::self().init(driver::Pit::self());
+            arch::init::InitTick();
             return info;
         },
     },
@@ -187,7 +184,7 @@ constexpr InitStep kInitSteps[] = {
     {
         .name = "hpet",
         .run  = +[](const BootInfo* info) -> const BootInfo* {
-            if (!driver::Hpet::self().init(driver::acpi::FindRootPointer())) {
+            if (!arch::init::InitFineClock()) {
                 print::Println("[kern] hpet absent, clocks stay tick-grained");
             }
             return info;

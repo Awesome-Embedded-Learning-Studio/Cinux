@@ -13,7 +13,20 @@
 #include "kernel/syscall/uaccess.hpp"
 
 #include "kernel/arch/user_access.hpp"
-#include "kernel/syscall/syscall_internal.hpp"
+#include "kernel/syscall/user_range.hpp"
+
+namespace cinux::syscall {
+
+bool UserRangeReadable(Word start, Word bytes) {
+    return bytes != 0 && start != 0 && start < kUserAddressLimit &&
+           bytes <= kUserAddressLimit - start;
+}
+
+bool UserRangeWritable(Word start, Word bytes) {
+    return UserRangeReadable(start, bytes);
+}
+
+}  // namespace cinux::syscall
 
 namespace cinux::syscall::uaccess {
 

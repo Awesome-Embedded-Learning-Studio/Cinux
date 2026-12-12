@@ -50,6 +50,15 @@ TEST("uaccess: a stretch crossing the user limit is refused both ways") {
     ASSERT_FALSE(CopyToUser(cinux::syscall::kUserAddressLimit - 4, &kPattern, 8));
 }
 
+TEST("uaccess: bounds accept the final user byte but reject wrap and empty ranges") {
+    using namespace cinux::syscall;
+    ASSERT_TRUE(UserRangeReadable(kUserAddressLimit - 1, 1));
+    ASSERT_TRUE(UserRangeWritable(kUserAddressLimit - 1, 1));
+    ASSERT_FALSE(UserRangeReadable(1, ~0ULL));
+    ASSERT_FALSE(UserRangeWritable(kUserAddressLimit, 1));
+    ASSERT_FALSE(UserRangeReadable(kGuestPage, 0));
+}
+
 TEST("uaccess: the null address and the kernel half are refused") {
     std::uint64_t hold = 0;
     ASSERT_FALSE(CopyFromUser(&hold, 0, 8));

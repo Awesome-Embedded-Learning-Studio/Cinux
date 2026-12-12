@@ -6,8 +6,6 @@
 #include "test_assert.hpp"
 
 using cinux::base::container::RingQueue;
-using cinux::driver::kScancodeLower;
-using cinux::driver::kScancodeUpper;
 using cinux::driver::TranslateScancode;
 using cinux::driver::TranslatorState;
 
@@ -19,15 +17,14 @@ TranslatorState fresh_state() {
 
 }  // namespace
 
-TEST("keyboard: tables pin the set-1 grammar") {
-    ASSERT_EQ(kScancodeLower[0x02], '1');
-    ASSERT_EQ(kScancodeLower[0x1E], 'a');
-    ASSERT_EQ(kScancodeLower[0x39], ' ');
-    ASSERT_EQ(kScancodeLower[0x35], '/');
-    ASSERT_EQ(kScancodeUpper[0x02], '!');
-    ASSERT_EQ(kScancodeUpper[0x1E], 'A');
-    ASSERT_EQ(kScancodeUpper[0x35], '?');
-    ASSERT_EQ(kScancodeUpper[0x29], '~');
+TEST("keyboard: the public translator implements the set-1 grammar") {
+    TranslatorState state = fresh_state();
+    ASSERT_EQ(TranslateScancode(state, 0x39), ' ');
+    ASSERT_EQ(TranslateScancode(state, 0x35), '/');
+    ASSERT_EQ(TranslateScancode(state, 0x2A), 0);
+    ASSERT_EQ(TranslateScancode(state, 0x02), '!');
+    ASSERT_EQ(TranslateScancode(state, 0x35), '?');
+    ASSERT_EQ(TranslateScancode(state, 0x29), '~');
 }
 
 TEST("keyboard: plain presses translate through the lower table") {

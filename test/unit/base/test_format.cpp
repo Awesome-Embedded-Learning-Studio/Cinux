@@ -108,6 +108,16 @@ TEST("format: INT64_MIN does not overflow") {
     EXPECT_FMT("-9223372036854775808", 64, "%lld", INT64_MIN);
 }
 
+TEST("format: full-width fields agree for both argument sources") {
+    using namespace cinux::base::format;
+    const Arg args[] = {NumU(~0ULL), NumS(INT64_MIN), NumU(0xAB)};
+    char      text[64]{};
+    FormatToBuf(text, sizeof(text), "%llo %lld %08X", ArgsView::of(args));
+    ASSERT_STREQ(text, "1777777777777777777777 -9223372036854775808 000000AB");
+    EXPECT_FMT("1777777777777777777777 -9223372036854775808 000000AB", 64, "%llo %lld %08X",
+               ~0ULL, -9223372036854775807LL - 1, 0xABU);
+}
+
 TEST("format: buffer truncation keeps NUL") {
     char format_buffer[5];
     VformatToBuf(format_buffer, sizeof(format_buffer), "%s", "abcdefghijklmn");

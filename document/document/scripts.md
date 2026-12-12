@@ -4,15 +4,15 @@
 
 这一页咱们把构建的链条从头走到尾。从一份源码到一张能开机的镜像，中间要经过的脚本与构建目标都住在仓库的两个地方，cmake/ 下的模块管编排，scripts/ 里的实干脚本等着被调用。咱们按链条的次序讲完这一页，你打开仓库里任何一份脚本，都应该说得出它是给谁用的、产物落在了哪里。
 
-磁盘拼装的活儿归 add_cinux_image 接管，它的家在 kernel/arch/x86_64/boot/CMakeLists.txt。咱们拿到手的成品是 1 MiB 的 cinux.img，MBR 占的是 0 号扇区，stage2 占 LBA 1 起的 28 个扇区，而内核从 LBA 32 进镜像。至于镜像上电之后是怎么跑起来的，[引导链](boot.md)那一页已经写过了，本页管的是链条之外的建设与驾驶。
+磁盘拼装的活儿归 add_cinux_image 接管，它的家在 kernel/arch/x86_64/boot/CMakeLists.txt。咱们默认构建拿到的是按载荷大小生成的 cinux-boot.img，MBR 占的是 0 号扇区，stage2 占 LBA 1 起的 28 个扇区，而内核从 LBA 32 进镜像。至于镜像上电之后是怎么跑起来的，[引导链](boot.md)那一页已经写过了，本页管的是链条之外的建设与驾驶。
 
 有几处边界咱们不在这里展开，base 库与 host 测试的分工归 [内核库](kernel/lib.md)，arch 目录拆分的细节归 [x86_64 架构层](kernel/arch.md)，调度语义在 host 侧的验证见 [进程与调度器](kernel/proc/process_and_scheduler.md)。
 
 ## 入口与门槛：根 CMakeLists.txt 与三张旗标卡
 
-构建怎么起步，根 CMakeLists.txt 说了算，它把 cmake/platform 塞进了模块搜索路径。平台的声明也有自己的住处，家安在了 `cmake/platform/Platform/Cinux.cmake` 里，咱们打开一看，里头写的就只有一行 `include(Platform/Linux)`，引的是 CMake 自带的 Linux 平台模块，干的事就是把平台认成 Linux。门槛设置了两道，CMake 的下限是 3.16，GNU 家族的编译器要 GCC 14 以上，达不到的话当场就是 FATAL_ERROR，咱们从报错文本里就能读出缘由，要求就写在了括号里，这个项目要的就是 C++23 freestanding 加严格警告，freestanding 指不带操作系统与完整标准库的编译环境。语言标准定在了 C++23，扩展是关着的，CMake 的模块扫描也关了，compile_commands.json 也导了出来，供 clang-tidy 一类的工具使用。python3 找不到的话配置就停了，因为后面的 kallsyms 与镜像拼装都要用它。并发也被压了一道，编译池给了 2 个并发（CINUX_COMPILE_JOBS），链接池只给了 1 个（CINUX_LINK_JOBS）。
+构建怎么起步，咱们从根 CMakeLists.txt 引用的 `cmake/arch/target.cmake` 看起。它在 `project()` 之前选好架构和工具链，把 cmake/platform 塞进了模块搜索路径。平台的声明也有自己的住处，家安在了 `cmake/platform/Platform/Cinux.cmake` 里，咱们打开一看，里头写的就只有一行 `include(Platform/Linux)`，引的是 CMake 自带的 Linux 平台模块，干的事就是把平台认成 Linux。门槛设置了两道，CMake 的下限是 3.20，`cmake/compilers/check.cmake` 要求 GCC 14 以上，达不到的话当场就是 FATAL_ERROR，咱们从报错文本里就能读出缘由，要求就写在了括号里，这个项目要的就是 C++23 freestanding 加严格警告，freestanding 指不带操作系统与完整标准库的编译环境。语言标准定在了 C++23，扩展是关着的，CMake 的模块扫描也关了，compile_commands.json 也导了出来，供 clang-tidy 一类的工具使用。python3 找不到的话配置就停了，因为后面的 kallsyms 与镜像拼装都要用它。并发也被压了一道，编译池给了 2 个并发（CINUX_COMPILE_JOBS），链接池只给了 1 个（CINUX_LINK_JOBS）。
 
-子目录的次序咱们照着根文件末尾的 include 与 add_subdirectory 念下来，boot、base、user、kernel 一个个地来，然后轮到了 rootfs.cmake 与 buildroot，再往后是 QEMU 的设备清单，test 目录挂了 EXCLUDE_FROM_ALL，这样就不拖累日常构建了，压轴的是 QEMU 的运行目标。
+根文件末尾调用 `cinux_arch_targets()`。咱们看 `cmake/arch/x86_64.cmake`，它依次加入 base、user、kernel 和 boot，然后轮到了 rootfs.cmake 与 buildroot，再往后是 QEMU 的设备清单，test 目录挂了 EXCLUDE_FROM_ALL，这样就不拖累日常构建了，压轴的是 QEMU 的运行目标。
 
 旗标的事归三张卡管，咱们链接了哪张卡，就享受哪张卡的旗标，打头的是警告卡，它的文件是 warning_standard.cmake，住在 cmake/compilers/ 的下面，造了接口库 cinux_warnings，从 -Wall 到 -Werror 的五样警告是全开的。boot 卡的文件是 boot_modes.cmake，一口气造了三个接口库，按位宽取了名，16 位的叫 cinux_boot16，32 位的叫 cinux_boot32，64 位的叫 cinux_boot64。共同的部分是 -Os 加一整套裸机的旗标，其中的 freestanding 摆在头一位，PIE 与栈保护是关着的，展开表与异常、RTTI 也一并关了，SIMD 寄存器同样收掉了（-mgeneral-regs-only），64 位那一档额外加了 -mno-red-zone。内核卡的文件是 kernel_modes.cmake，接口库的名字是 cinux_kernel_flags，基座定在了 -m64，Debug 配置走的是 -O0，其余配置走的是 -O2，ffreestanding 是当然的成员，栈保护开到了 strong 并用全局的守卫字，帧指针是留着的，-ftree-vectorize 也是开着的，红区同样收掉了。各目录的 CMakeLists 只管挑卡，旗标就不在别处重复出现了。
 
@@ -22,19 +22,19 @@ base 的 CMakeLists 是挑卡目录里最短的一份，咱们数下来里头装
 
 引导件的出处是 add_cinux_boot_binary，它的家安在了 cmake/boot/boot_target.cmake。收的三个参数是目标名、位数与链接脚本，依次传了进去，链接时挂上警告卡与对应位数的 boot 卡，-nostdlib、-no-pie、自己的 .ld。收尾的 objcopy 是 binutils 家族里的工具，干的活是把 ELF 折成平铺的二进制，折出来的就是 target.bin，咱们后面的流程里到处会碰见它。MBR 就是这么造出来的，用的是 16 位与 mbr.ld，外加 --gc-sections 把没人引用的段剪掉了。
 
-MBR 是头一层的活，stage2 的组成要多几件。boot_pm 是一个 OBJECT 类型的库，装着保护模式进出与 32 位搬运的几个源文件，kernel/driver 的 io.cpp 被它收编了，serial.cpp 也一并进来了，引导世界要用串口的时候，就借了内核驱动的源码一程。lm_blob 是一段单独链接的 64 位代码，用的是自己的 lm.ld 与 -mcmodel=small，objcopy 把它转成 elf32-i386 的目标文件，段名改成了 .lm_blob，16 位的 stage2 把它当数据背在身上，跳进去的那一刻机器就进了长模式。stage2_size_check 是一个 ALL 类型的目标，它用正则从 kernel/arch/x86_64/boot/layout.hpp 里抠出了 .sectors 的数值，咱们今天看到的值是 28，stage2.bin 一旦超过 28 个扇区的话就 FATAL_ERROR，报错文本指了路，去抬高 kStage2Spot 的扇区数，MBR 的 DAP（磁盘地址包，INT 0x13 扩展读用的参数包）会跟着走。改 layout.hpp 的话配置会自己重来，CMAKE_CONFIGURE_DEPENDS 也把它看住了。
+MBR 是头一层的活，stage2 的组成要多几件。boot_pm 是一个 OBJECT 类型的库，装着保护模式进出与 32 位搬运的几个源文件，kernel/driver 的 io.cpp 被它收编了，serial.cpp 也一并进来了，引导世界要用串口的时候，就借了内核驱动的源码一程。lm_blob 是一段单独链接的 64 位代码，用的是自己的 lm.ld 与 -mcmodel=small，objcopy 把它转成 elf32-i386 的目标文件，段名改成了 .lm_blob，16 位的 stage2 把它当数据背在身上，跳进去的那一刻机器就进了长模式。stage2_size_check 是一个 ALL 类型的目标，它用正则从 kernel/arch/x86_64/boot/layout.hpp 里抠出了 .sectors 的数值，咱们今天看到的值是 28，stage2.bin 一旦超过 28 个扇区的话就 FATAL_ERROR，报错文本指了路，去抬高 kStage2Spot 的扇区数，MBR 的 DAP（磁盘地址包，INT 0x13 扩展读用的参数包）会跟着走。`stage2.checked` 依赖 `layout.hpp`、`stage2.bin` 和检查脚本，改了其中任何一项，构建时都会重新检查。
 
-stage2 说完了，镜像里剩下的两个座位归 add_cinux_image 填，咱们跟着四条 dd 命令走一遍。它按表自动定大小造一张空盘，mbr.bin 写到了 0 号扇区，stage2.bin 落在了 LBA 1 起的位置，kernel.bin 落在了 LBA 32 上，对上的正是 layout.hpp 里定下的数。常数的名字是 kKernelImageLba，家安在了 layout.hpp 里。主线产物写在了 build/boot/cinux-boot.img 里，目标的名字是 boot_image，再往上的 cinux_image 挂了 ALL，日常构建顺手就有了。每个机内测试内核也各有一张拼出来的盘，目标的名字是 boot_ktest_名字，盘落在了 build/boot/ 的 cinux_ktest_名字.img 上，内核换成了 cinux_ktest_名字.bin。至于座位背后的道理，[引导链](boot.md)在磁盘布局一节讲过了。
+stage2 说完了，镜像里剩下的两个座位归 add_cinux_image 填，咱们跟着 `scripts/create/assemble_image.py` 走一遍。它按表自动定大小造一张空盘，mbr.bin 写到了 0 号扇区，stage2.bin 落在了 LBA 1 起的位置，kernel.bin 落在了 LBA 32 上，对上的正是 layout.hpp 里定下的数。常数的名字是 kKernelImageLba，家安在了 layout.hpp 里。主线产物写在了 build/boot/cinux-boot.img 里，目标的名字是 boot_image，再往上的 cinux_image 挂了 ALL，日常构建顺手就有了。每个机内测试内核也各有一张拼出来的盘，目标的名字是 boot_ktest_名字，盘落在了 build/boot/ 的 cinux_ktest_名字.img 上，内核换成了 cinux_ktest_名字.bin。至于座位背后的道理，[引导链](boot.md)在磁盘布局一节讲过了。
 
-内核本体是另一摊的事。kernel 的 CMakeLists.txt 把整棵树 GLOB 了进来，配置带了 CONFIGURE_DEPENDS，新增的文件不用重配，分堆的法子是按路径来，/arch/${CINUX_ARCHITECTURE}/ 的归到了架构侧，其余的归 portable 侧，两边各自排了序，链接顺序就稳定了。CINUX_ARCHITECTURE 是缓存型的变量，今天认的是 x86_64。特例也是有的，kernel/net/tcp.cpp 有专属的旗标，-Wframe-larger-than=4096 是它独享的，源码注释交代了缘由，咱们读注释就知道，包处理在 16 KiB 的线程栈上嵌套，连接控制块的临时对象若在栈上冒出来会破坏调用者的栈，编译期就把这样的意外拒掉了。还有一份写死的名单，名单的名字是 CINUX_KERNEL_NO_SSE_ISLAND，三十个文件被单独加上了 -mgeneral-regs-only，调度器、中断入口与核心驱动的一些文件都在内，谁要进出名单就得改这里的 CMakeLists。
+内核本体是另一摊的事。kernel 的 CMakeLists.txt 把整棵树 GLOB 了进来，配置带了 CONFIGURE_DEPENDS，新增的文件不用重配，分堆的法子是按路径来，/arch/${CINUX_ARCHITECTURE}/ 的归到了架构侧，其余的归 portable 侧，两边各自排了序，链接顺序就稳定了。CINUX_ARCHITECTURE 是缓存型的变量，默认是 x86_64，也可以选 armv7。特例也是有的，kernel/net/tcp.cpp 有专属的旗标，-Wframe-larger-than=4096 是它独享的，源码注释交代了缘由，咱们读注释就知道，包处理在 16 KiB 的线程栈上嵌套，连接控制块的临时对象若在栈上冒出来会破坏调用者的栈，编译期就把这样的意外拒掉了。还有一份写死的名单，名单的名字是 CINUX_KERNEL_NO_SSE_ISLAND，名单里的文件单独加上了 -mgeneral-regs-only，调度器、中断入口与核心驱动的一些文件都在内，谁要进出名单就得改这里的 CMakeLists。
 
 内核的身体里还编着一样资源，咱们编内核的时候它跟着一起链了进去。字体是 assets/font.psf 给的，objcopy 把它变成了目标文件，段名改成了 .rodata.font，符号也改了名，一头的符号是 g_font_psf_start，另一头的符号是 g_font_psf_end。
 
-造内核的入口是 add_cinux_kernel，收的参数是名字与 bin_stem，bin_stem 定的就是内核二进制的文件名，kernel.bin 叫什么由它说了算，咱们把它的流水线走一趟。它拿全部 portable 与架构的源文件，再加上 base 的格式与路径文件、boot 的早期 libc，编出了一个 OBJECT 库当内核体，可执行体是 kernel.cpp 加上这个库与那个字体 blob 的组合，宏 ENTRY_SYMBOL 定成了 KernelEntry，链接脚本用的是 kernel.ld，入口定在了 -e KernelEntry，--gc-sections 也挂上了。这个可执行体的目标名是 cinux_kernel_unsym，unsym 说的是它此刻还没有自己的符号表。scripts/gen_kallsyms.py 接着上场了，nm -n --defined-only 扫了一遍 unsym，留下的是 T/t 类型，跳过 .label 这类链接器生成的标记，还验了地址严格递增（脚本注释说查表靠的是二分，顺序错了就直接退出），写出一个定义 kBuiltInKallsyms 的 C++ 文件，最终的内核再链它一次，符号名表就这样长在了内核的身上。脚本注释还交代了一个体贴的细节，生成的文件只在内容真变了才重写，镜像没变的话源文件就不重戳了，也就不会每次都触发最后的链接。
+造内核的入口是 add_cinux_image_targets，收的参数包括名字、bin_stem、测试阶段和入口源码，bin_stem 定的就是内核二进制的文件名，kernel.bin 叫什么由它说了算，咱们把它的流水线走一趟。它拿全部 portable 与架构的源文件，再加上 base 的格式与路径文件、boot 的早期 libc，编出了一个 OBJECT 库当内核体，可执行体是 kernel.cpp 加上这个库与那个字体 blob 的组合，宏 ENTRY_SYMBOL 定成了 KernelEntry，链接脚本用的是 kernel.ld，入口定在了 -e KernelEntry，--gc-sections 也挂上了。这个可执行体的目标名是 cinux_kernel_unsym，unsym 说的是它此刻还没有自己的符号表。scripts/create/gen_kallsyms.py 接着上场了，nm -n --defined-only 扫了一遍 unsym，留下的是 T/t 类型，跳过 .label 这类链接器生成的标记，还验了地址严格递增（脚本注释说查表靠的是二分，顺序错了就直接退出），写出一个定义 kBuiltInKallsyms 的 C++ 文件，最终的内核再链它一次，符号名表就这样长在了内核的身上。脚本注释还交代了一个体贴的细节，生成的文件只在内容真变了才重写，镜像没变的话源文件就不重戳了，也就不会每次都触发最后的链接。
 
 最终的 ELF 由 objcopy 转成了 kernel/kernel.bin。声明的文件大小写在镜像头里，kernel.ld 在链接期把它算了出来，image_header_data.cpp 把头折成了目标文件。验收紧跟在 objcopy 的转换后面，把守的是 cmake/kernel/ 下的 `image_size_check.cmake`，镜像不足 40 字节的话直接拒，偏移 16 起的 8 个字节按小端读出声明的文件大小，跟真实大小对不上的话也拒。stage2 验收镜像用的是同一份头，出处写在 [引导链](boot.md) 的内核镜像的验收与搬运一节里。模板是 cmake/debug/ 下的 kernel.gdb.in，configure 出来的产物是 build/kernel.gdb，咱们数了数只有五行，认的是 build/kernel/ 下的 cinux_kernel，架构定成了 i386:x86-64，连的是 :1234 端口，在 KernelEntry 上设了硬件断点，最后的一行是 continue，run_debug 起的 QEMU 等的就是它。
 
-## QEMU 怎么跑：设备清单与三个 run 目标
+## QEMU 怎么跑：设备清单与四个 run 目标
 
 QEMU 上场时认的设备，清单写在了 cmake/qemu/devices.cmake 里，咱们用的每一台设备都照着它领。QEMU 程序默认用的是 qemu-system-x86_64，内存默认给了 1024 MiB。加速的默认值是 auto，咱们配置的时候按宿主平台给的次序探测，Linux 上排头的是 kvm，跟在后面的是 tcg，KVM 的门槛是 /dev/kvm 在场并且可写，探不到的话落回 TCG，CPU 的型号跟着加速走，KVM 与 HVF（macOS 那侧的硬件加速后端）下直通的是 host，TCG 下换成了 max。核给了两颗，显示默认是不亮的，自动重启被禁止了。isa-debug-exit 也挂上了（0xf4 端口），往那里写一个字节就退场了，机内测试报成绩用的就是这个字节，交到端口的字节是失败数加一，QEMU 进程的退出码是它的两倍加一。AHCI 控制器挂了一张 ext2 盘，xHCI 挂的是 USB 键盘与 tablet，用户态网络挂的是 e1000 网卡。CINUX_QEMU_NVME 默认是开的，scratch 盘由 create_disk.py 造了出来，脚本放在 cmake/qemu/ 的下面，用的是独占创建模式，文件已存在的话原样保留，盘挂上了 NVMe，串号定的是 cinux-nvme，qemu_disks 目标管的就是这批盘。
 
@@ -42,7 +42,7 @@ Linux 上还有一个默认就开的开关，名字落在了 CINUX_QEMU_SLIRP_WA
 
 这套参数的用处不止 CMake 一家，咱们自己写脚本起 QEMU 的话也吃现成的。qemu-command.txt 存的是命令，qemu-device-args.txt 存的是设备参数，run 目标要用的在 qemu-run-args.txt，GUI 目标 run_gui 要用的在 qemu-gui-args.txt，每个文件的格式是一行一个参数，落在了构建目录里，scripts/mcp/qemu_args.py 读的就是它们，所以脚本起的 QEMU 与 CMake 起的 QEMU 看到的是同一套参数，两条路就不会漂了。
 
-参数备齐了，cmake/qemu/run.cmake 用它们造了四个目标，全部走单盘形态：引导链和 rootfs 由 card_image 目标烤成同一个 img（build/boot/cinux.img），盘占的是 AHCI 座，卷槽从命令行里消失了，默认卷是 build/boot/native-build.ext2，Buildroot 烤出来的 1536 MiB，盘里带着整份的源码，烤它的是 buildroot_volume 目标。run 与 run_debug 是串口档，参数原样用，显示不亮，串口接的是 stdio；run_debug 多了 -S -s 两个参数，机器冻在了复位处等调试器，屏幕会提示你用 gdb -q -x build/kernel.gdb 挂上来。run_gui 与 run_gui_debug 是窗口档，脚本里有一段成对的循环把 -device 与 -display 逐对摘出来重排，源码注释解释了为什么不用按值删除，按值删会删掉头一个碰见的 -device 字样，参数串就被孤立掉了。USB 键盘被摘掉了，键盘改走 PS/2 了，tablet 是留着的，显示换成了 GTK 并开了 zoom-to-fit，再由 fw_cfg 给内核递上初始的环境，值定的是 CINUX_SESSION=gui；run_gui_debug 同样带上 -S -s。四个目标起手都要过 cmake/qemu/check_rootfs.cmake 的关，默认卷缺失的话会自动烤出来，-DCINUX_QEMU_ROOTFS 指来的自定义路径，不存在的话就直接 FATAL_ERROR。
+参数备齐了，cmake/qemu/run.cmake 用它们造了四个目标，全部走单盘形态：引导链和 rootfs 由 card_image 目标烤成同一个 img（build/boot/cinux.img），根分区从内核末尾向上对齐到 1 MiB 边界，分区表记录实际起点。盘占的是 AHCI 座，卷槽从命令行里消失了，默认卷是 build/boot/native-build.ext2，Buildroot 烤出来的 1536 MiB，盘里带着整份的源码，烤它的是 buildroot_volume 目标。run 与 run_debug 是串口档，参数原样用，显示不亮，串口接的是 stdio；run_debug 多了 -S -s 两个参数，机器冻在了复位处等调试器，可以用 gdb -q -x build/kernel.gdb 挂上来。run_gui 与 run_gui_debug 是窗口档，`cinux_qemu_devices` 按 GUI 配置生成设备参数，键盘改走 PS/2 了，tablet 是留着的，显示换成了 GTK 并开了 zoom-to-fit，再由 fw_cfg 给内核递上初始的环境，值定的是 CINUX_SESSION=gui；run_gui_debug 同样带上 -S -s。`card_image` 直接依赖卷文件。缺少默认卷时会构建它，指定了 `-DCINUX_QEMU_ROOTFS` 时则由咱们提供现成的卷。
 
 ## 磁盘卷怎么烤
 
@@ -58,11 +58,11 @@ Linux 上还有一个默认就开的开关，名字落在了 CINUX_QEMU_SLIRP_WA
 
 ## 测试的两层：host 套件与机内 ktest
 
-host 测试这层的家是 test/CMakeLists.txt，登记的活由 add_cinux_test 一个函数管。每个套件是 unit/test_名字.cpp 加上框架的四个固定件（`framework`、`assert_host`、`per_cpu_host`、`irq_guard_host`），链接的是 cinux_base 与警告卡。今天文件里登记了 84 个套件（咱们数过，数源是 test/CMakeLists.txt 的登记行），不少的套件把内核源文件直接拉进来一起编，调度器、futex、VFS、ext2 都能在咱们自己的电脑上不碰机器地跑，靠的是 [内核库](kernel/lib.md)讲过的断言钩子那一层。test_host 目标把它们一次跑干了，ctest 的并发认环境变量 CINUX_CHECK_JOBS，默认给的是 2。另有一个叫 kernel_image 的 ctest 用例，跑的脚本是 test_kernel_image.cmake，位置在 cmake/test/ 的目录里，拿真实的编译器与 kernel.ld 现编三种布局的迷你镜像，纯代码的一种，带 rodata 的一种，rodata 加 data 的一种，image_size_check 的关也都要过，再把 48 字节的截断版与多塞一个字节的加长版递过去，两个都是必须被拒掉的。image_size_check 自己的准头也有用例看着。
+host 测试这层的家是 test/CMakeLists.txt，登记函数在 `cmake/test/host.cmake`。每个套件使用自己的测试源码和共用的 `host_framework` 对象，链接的是 cinux_base 与警告卡。咱们用 CTest 可以查到 85 项宿主测试，不少的套件把内核源文件直接拉进来一起编，调度器、futex、VFS、ext2 都能在咱们自己的电脑上不碰机器地跑，靠的是 [内核库](kernel/lib.md)讲过的断言钩子那一层。test_host 目标把它们一次跑干了，ctest 的并发认环境变量 CINUX_CHECK_JOBS，默认给的是 2。另有一个叫 kernel_image 的 ctest 用例，跑的脚本是 test_kernel_image.cmake，位置在 cmake/test/ 的目录里，拿真实的编译器与 kernel.ld 现编三种布局的迷你镜像，纯代码的一种，带 rodata 的一种，rodata 加 data 的一种，image_size_check 的关也都要过，再把 48 字节的截断版与多塞一个字节的加长版递过去，两个都是必须被拒掉的。image_size_check 自己的准头也有用例看着。
 
-机内的这层叫 ktest（kernel test 的缩写，讲整套基建的是 [内核测试基建](kernel/test.md)，这里只管它怎么编目），编目的文件是 kernel_catalog.cmake，cmake/test/ 是它的家，每条登记是名字:阶段的形状，咱们对照文件头注释就能认出这个约定。阶段只有六个合法的值（`exceptions`、`irq`、`keyboard`、`mm`、`proc`、`block`），写的是这个测试内核在用例开跑之前要把初始化阶梯爬到哪一级，一条登记对应的是一个测试文件、一个内核、一张镜像与一次启动四件套。今天的登记数是 22。每场用例在 CTest 里的名字是一条腿（同一用例按 CPU 数拆出来的一份运行），名字叫 block、smp、smp_pipe 的三个测试内核是明确要求双核的，双核场跑一遍也就够了，CINUX_KTESTS_DUAL_CPU 把它们限在了 CPU2 一条腿上，其余的各注册 CPU1 与 CPU2 两条腿。
+机内的这层叫 ktest（kernel test 的缩写，讲整套基建的是 [内核测试基建](kernel/test.md)，这里只管它怎么编目），编目的文件是 kernel_catalog.cmake，cmake/test/ 是它的家，每条登记是模块/名字:阶段的形状，咱们对照文件头注释就能认出这个约定。阶段只有六个合法的值（`exceptions`、`irq`、`keyboard`、`mm`、`proc`、`block`），写的是这个测试内核在用例开跑之前要把初始化阶梯爬到哪一级，一条登记对应的是一个测试文件、一个内核、一张镜像与一次启动四件套。今天的登记数是 24。每场用例在 CTest 里的名字是一条腿（同一用例按 CPU 数拆出来的一份运行），名字叫 block、smp、smp_pipe、tlb_shootdown 的四个测试内核是明确要求双核的，双核场跑一遍也就够了，CINUX_KTESTS_DUAL_CPU 把它们限在了 CPU2 一条腿上，其余的各注册 CPU1 与 CPU2 两条腿。
 
-腿上的内核由 add_cinux_ktest 造。整个 kernel 树为它再编了一遍（挂着 EXCLUDE_FROM_ALL），链接的是 `test/kernel/kernel/test_main.cpp` 与 `test/framework/framework_kernel.cpp`，宏 KTEST_STAGE_阶段名 定下了爬梯档位，kallsyms 的桥照走，末了由 add_cinux_image 拼出它自己的镜像。CTest 侧的每条腿是一个用例，名字有着 kernel_test_名字_cpuN 的形状，超时给的是 120 秒，挂着的是 RESOURCE_LOCK cinux_qemu，所以并行的 ctest 到了 QEMU 面前还是会排队。test_kernel 目标按 -j 1 跑全部的机内用例，咱们开再大的并发也用不上。
+测试内核由 `add_cinux_image_targets` 生成。它和正式内核复用 `cinux_kernel_core` 的目标文件，链接的是 `test/kernel/kernel/test_main.cpp` 与 `test/framework/framework_kernel.cpp`，宏 KTEST_STAGE_阶段名 定下了爬梯档位，kallsyms 的桥照走，末了由 add_cinux_image 拼出它自己的镜像。CTest 侧的每条腿是一个用例，名字有着 kernel_test_名字_cpuN 的形状，超时给的是 120 秒，挂着的是 RESOURCE_LOCK cinux_qemu，所以并行的 ctest 到了 QEMU 面前还是会排队。test_kernel 目标按 -j 1 跑全部的机内用例，咱们开再大的并发也用不上。
 
 机内用例的判卷人名字是 run_kernel_tests.cmake，它的家安在 cmake/test/，咱们把判法读下来。加速器在配置期就选好了，烤进了 QEMU_DEVICE_ARGS，判卷脚本进门认的就是它。选中的是 kvm 而机器上的 /dev/kvm 用不了（容器、没开嵌套虚拟化的 WSL2 都算）的话，脚本发的就是一条 WARNING，原文写的是 `/dev/kvm is not usable here: falling back to tcg for this kernel test (emulated, slow)`，随后把 -accel 改写成了 tcg、-cpu 改写成了 max，改完了照常往下跑，源码注释写的正是 `rewrite the pair to TCG instead of refusing to boot`。TCG 是 QEMU 的纯软件模拟后端，指令是一条条由软件模拟出来的，判卷的超时因此从 60 秒放宽到了 100 秒，压着 CTest 那层的 120 秒之下。脚本里进门这一关真正 FATAL_ERROR 的只有两样，CPU_COUNT 不是 1 或 2 的时候，参数里缺了 -smp 的时候。用例跑挂了报的也是 FATAL_ERROR，走的是下一段的退出码协议。
 
@@ -95,7 +95,7 @@ scripts/ 根下散着的一群 test_*.py 都是 QEMU 实弹的各家脚本。`te
 日常敲的就这几条，出处都在前面的各节里，咱们按配置、起机、测试与烤盘、整趟验收、文档站归了堆：
 
 ```bash
-# 配置，GCC 14 与 CMake 3.16 是根 CMakeLists 划的两道线
+# 配置，GCC 14 与 CMake 3.20 是根 CMakeLists 划的两道线
 cmake -B build -S .
 # 跑起来，命令行、GUI、带 GDB 桩三种
 cmake --build build --target run -j
@@ -123,20 +123,20 @@ pnpm check:links
 
 ## 源码位置
 
-- `CMakeLists.txt` — 项目入口，编译器门槛，旗标卡 include 与子目录次序
+- `CMakeLists.txt`、`cmake/arch/`、`cmake/build.cmake` — 项目入口、架构选择与构建顺序
 - `cmake/compilers/` — warning_standard、boot_modes、kernel_modes 三张旗标卡
 - `cmake/checks/options.cmake` — ASan、TSan、lockdep、UBSan 四个开关
 - `kernel/arch/x86_64/boot/CMakeLists.txt`、`cmake/boot/` — mbr、stage2、lm_blob、尺寸检查与镜像拼装
 - `kernel/CMakeLists.txt` — 内核与 ktest 的编译、资源 blob 内嵌、kallsyms 桥
 - `cmake/kernel/image_size_check.cmake` — 镜像头尺寸验收
 - `cmake/debug/kernel.gdb.in` — run_debug 的 GDB 脚本
-- `cmake/qemu/` — 设备清单，run 三目标，scratch 盘，slirp 唤醒库，rootfs 检查
+- `cmake/qemu/` — 设备清单，四个运行目标，scratch 盘，slirp 唤醒库，rootfs 检查
 - `cmake/rootfs.cmake` — ext2 生态卷，ktest 副本，自编译卷的总装
 - `cmake/test/` — ktest 编目，机内判卷，镜像头用例
 - `scripts/build-busybox-glibc.sh`、`scripts/build-toolchain-staging.sh`、`scripts/build-vesper-desk.sh` — 磁盘与用户态的烤制
 - `scripts/checks/` — acceptance，matrix，run-cell，test-inventory，net_decoupling，setup-mke2fs
 - `scripts/checks/README.md`、`scripts/tags.json` — 验收与 CI 的说明，标签词表
 - `scripts/test_*.py` — QEMU 实弹脚本
-- `scripts/hooks/`、`scripts/gen_psf_font.py`、`scripts/gen_kallsyms.py`、`scripts/doxygen/lint.py` — 代码卫生与资源生成
+- `scripts/hooks/`、`scripts/gen_psf_font.py`、`scripts/create/gen_kallsyms.py`、`scripts/doxygen/lint.py` — 代码卫生与资源生成
 - `scripts/mcp/` — GDB MCP 与 QEMU 驾驶的公共地基
 - `scripts/build.ts`、`scripts/check-links.ts`、`scripts/check-guides.ts` — 文档站构建与导读校验

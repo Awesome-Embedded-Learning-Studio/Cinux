@@ -4,9 +4,7 @@
  *          shape of the x86 model where a Task carries its user world.
  *
  * A seated process is a real proc::Task whose body drops to user mode
- * on its own stack. Service calls run on that stack; the console faces
- * answer through the task's own FileTable (the seat bridge reads it
- * before the bring-up round-robin's table), and the exit service parks
+ * on its own stack. Service calls run on that stack. The exit service parks
  * the user frame and switches the body back through ContextSwitch's
  * exception return — no new assembly, the SPSR decides the world.
  *
@@ -23,51 +21,26 @@
  */
 
 #include "kernel/arch/armv7/user_seat.hpp"
-#include "kernel/arch/armv7/seat_run.hpp"
-#include "kernel/arch/armv7/cow_repair.hpp"
-
-#include "kernel/arch/space_control.hpp"
-#include "kernel/arch/armv7/per_cpu.hpp"
-#include "kernel/mm/pmm.hpp"
 
 #include "kernel/arch/armv7/context.hpp"
-#include "kernel/arch/armv7/uart.hpp"
-#include "kernel/arch/armv7/user_entry.hpp"
-#include "kernel/arch/armv7/user_fs.hpp"
-#include "kernel/fs/file_world.hpp"
+#include "kernel/arch/armv7/seat_run.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
-#include "kernel/boot/print.hpp"
-#include "kernel/fs/file_table.hpp"
-#include "kernel/mm/address_space.hpp"
+#include "kernel/arch/space_control.hpp"
 #include "kernel/mm/vmm.hpp"
-#include "kernel/arch/armv7/isr.hpp"
-#include "kernel/mm/demand.hpp"
-#include "kernel/mm/vma.hpp"
-#include "kernel/proc/fault_resolve.hpp"
+#include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/scheduler.hpp"
-
-/// The vector stub's seated door: raised while seated episodes run, so
-/// their IRQ frames take the task-owned homing path.
-extern "C" unsigned long c_seat_irq_door;
 #include "kernel/proc/task.hpp"
-
-/// The trap frame the seat is servicing; born in user_mode.cpp with
-/// the bring-up world, now the seat's own word.
-extern "C" {
-cinux::arch::UserTrap* g_current_trap = nullptr;
-}
-
-extern "C" char SeatProgStart[];
-extern "C" char SeatProgEnd[];
 
 namespace cinux::armv7 {
 
-cinux::base::Shared<cinux::fs::FileTable> seated_files() {
+namespace {
+
+SeatRun* current_seat() {
     proc::Task* const kTask = proc::Scheduler::self().current();
-    return kTask == nullptr || kTask->arch_seat == nullptr
-               ? cinux::base::Shared<cinux::fs::FileTable>{}
-               : kTask->files;
+    return kTask == nullptr ? nullptr : static_cast<SeatRun*>(kTask->arch_seat);
 }
+
+}  // namespace
 
 bool SeatWorldActive() {
     return current_seat() != nullptr;

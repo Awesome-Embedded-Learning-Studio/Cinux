@@ -12,7 +12,7 @@
 
 #include "kernel/proc/waiter.hpp"
 
-#include "cinux/platform/input.hpp"
+#include "kernel/platform/input.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/proc/scheduler.hpp"
 

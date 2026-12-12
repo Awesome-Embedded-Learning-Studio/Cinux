@@ -32,6 +32,18 @@ constexpr unsigned long kMeminfoIno = 2;
 /// The self directory's inode.
 constexpr unsigned long kSelfIno = 3;
 
+/// Where the per-pid inode numbers begin, above the fixed names.
+constexpr unsigned long kProcPidBase = 0x100;
+
+/// The devices node's own inode number.
+constexpr unsigned long kProcDevicesIno = 5;
+
+/// The net/dev node's own inode number.
+constexpr unsigned long kProcNetDevIno = 6;
+
+/// The longest interface name the net/dev node prints.
+constexpr unsigned long kProcIfNameMax = 16;
+
 constexpr unsigned long kMountsIno  = 7;
 constexpr unsigned long kUptimeIno  = 8;
 constexpr unsigned long kCpuinfoIno = 9;

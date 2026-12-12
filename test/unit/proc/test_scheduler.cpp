@@ -3,7 +3,7 @@
 #include "framework.hpp"
 #include "kernel/arch/per_cpu.hpp"
 #include "kernel/proc/futex.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
@@ -308,11 +308,11 @@ TEST("futex: a due deadline answers the clock without a park") {
     // The value holds and the deadline is already spent: the clock
     // decides, and no bucket seat was ever taken.
     ASSERT_TRUE(cinux::proc::futex::ParkOnWord(
-                    address, 5, ~0U, cinux::syscall::MonotonicNanoseconds()) ==
+                    address, 5, ~0U, cinux::time::MonotonicNanoseconds()) ==
                 cinux::base::KernelError::kTimedOut);
     // A moved word still answers the value first, as on Linux.
     ASSERT_TRUE(cinux::proc::futex::ParkOnWord(
-                    address, 4, ~0U, cinux::syscall::MonotonicNanoseconds()) ==
+                    address, 4, ~0U, cinux::time::MonotonicNanoseconds()) ==
                 cinux::base::KernelError::kWouldBlock);
 }
 

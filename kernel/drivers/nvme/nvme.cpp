@@ -90,8 +90,8 @@ struct Nvme::State {
     }
 
     [[nodiscard]] bool wait_ready(bool expected) const {
-        const auto kDeadline = Hpet::self().since_boot_ns() + kNvmeTimeoutNs;
-        while (Hpet::self().since_boot_ns() < kDeadline) {
+        const auto kDeadline = platform::FineClockNanoseconds() + kNvmeTimeoutNs;
+        while (platform::FineClockNanoseconds() < kDeadline) {
             const Register kState{read(kStatus)};
             if (kState.has(kFatal)) {
                 return false;
@@ -116,8 +116,8 @@ struct Nvme::State {
         write(kDoorbells + (2UL * queue.identity * stride), queue.tail);
         const auto* completion =
             base::PtrAt<volatile NvmeCompletion>(mm::DirectMapVirt(queue.completion));
-        const auto kDeadline = Hpet::self().since_boot_ns() + kNvmeTimeoutNs;
-        while (Hpet::self().since_boot_ns() < kDeadline) {
+        const auto kDeadline = platform::FineClockNanoseconds() + kNvmeTimeoutNs;
+        while (platform::FineClockNanoseconds() < kDeadline) {
             const auto&    entry = completion[queue.head];
             const Register kFlags{entry.status};
             if (kFlags.extract({.low = 0, .width = 1}) == static_cast<unsigned int>(queue.phase)) {
@@ -205,7 +205,7 @@ bool Nvme::init() {
         print::Println("[nvme] absent");
         return false;
     }
-    if (!Hpet::self().present() || state_ != nullptr) {
+    if (!platform::HasFineClock() || state_ != nullptr) {
         return ready();
     }
     const auto kBar = BarBase(device->bars, 0);

@@ -10,7 +10,7 @@
 #include "kernel/net/net_config.hpp"
 #include "kernel/net/net_world.hpp"
 #include "kernel/net/tcp.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "test_assert.hpp"
 #include "test_case.hpp"  // NOLINT(misc-include-cleaner) consumed by the TEST() macro body
 
@@ -161,8 +161,8 @@ TEST("net: a tcp handshake carries bytes and completes the farewell") {
     tcp.close(kServer.value());
     world.pump_once();
     const unsigned long long kDeadline =
-        cinux::syscall::MonotonicNanoseconds() + (4 * cinux::net::kTcpMslNanoseconds);
-    while (client_news.graceful == 0 && cinux::syscall::MonotonicNanoseconds() < kDeadline) {
+        cinux::time::MonotonicNanoseconds() + (4 * cinux::net::kTcpMslNanoseconds);
+    while (client_news.graceful == 0 && cinux::time::MonotonicNanoseconds() < kDeadline) {
         world.pump_once();
         cinux::arch::EnableIrqAndHalt();
     }

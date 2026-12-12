@@ -12,6 +12,9 @@ namespace cinux::loader {
 
 namespace {
 
+/// Magic common to ELF32 and ELF64.
+constexpr std::uint8_t kElfMagic[4] = {0x7F, 'E', 'L', 'F'};
+
 constexpr std::size_t  kIdentBytes   = 16;
 constexpr std::size_t  kEhdr32Bytes  = 52;
 constexpr std::size_t  kEhdr64Bytes  = 64;

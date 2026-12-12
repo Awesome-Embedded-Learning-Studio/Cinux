@@ -5,6 +5,7 @@
 #include "cinux/assert.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/ptr.hpp"
+#include "cinux/port/signal_frame.hpp"
 #include "cinux/shared.hpp"
 #include "framework.hpp"
 #include "kernel/arch/page.hpp"
@@ -15,15 +16,15 @@
 #include "kernel/proc/signals.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/syscall/sys_signal.hpp"
+#include "kernel/syscall/signal/sys_signal.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "test_assert.hpp"
 
-static_assert(offsetof(cinux::proc::SignalUserContext, registers) ==
+static_assert(offsetof(cinux::arch::SignalUserContext, registers) ==
               offsetof(ucontext_t, uc_mcontext.gregs));
-static_assert(offsetof(cinux::proc::SignalUserContext, fpstate) ==
+static_assert(offsetof(cinux::arch::SignalUserContext, fpstate) ==
               offsetof(ucontext_t, uc_mcontext.fpregs));
-static_assert(offsetof(cinux::proc::SignalUserContext, mask) == offsetof(ucontext_t, uc_sigmask));
+static_assert(offsetof(cinux::arch::SignalUserContext, mask) == offsetof(ucontext_t, uc_sigmask));
 
 namespace {
 
@@ -211,12 +212,12 @@ void ExitSink::reclaim(cinux::proc::Task& dead) {
 
 bool frame_says(const SyscallFrame& frame, unsigned long long original_rsp) {
     const unsigned long long kContext =
-        (original_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
+        (original_rsp - 128 - sizeof(cinux::arch::SigReturnContext)) & ~0xFULL;
     const unsigned long long kReturnSlot = kContext - 8;
-    const auto* const        kImage      = cinux::base::PtrAt<const cinux::proc::SigReturnContext>(
+    const auto* const        kImage      = cinux::base::PtrAt<const cinux::arch::SigReturnContext>(
         static_cast<unsigned long>(kContext));
     const unsigned long long kSavedRsp =
-        kImage->user_rsp;  // NOLINT(clang-analyzer-optin.*) the window is mapped in main
+        kImage->saved.user_rsp;  // NOLINT(clang-analyzer-optin.*) the window is mapped in main
     const bool kRegisters = frame.user_rsp == kReturnSlot && frame.rcx == kHandlerWord &&
                             frame.rdi == static_cast<unsigned long long>(kSigInt) && frame.rax == 0;
     const bool kStack = kSavedRsp == original_rsp && kImage->old_blocked.raw == 0 &&
@@ -348,8 +349,8 @@ TEST("signal delivery: masked wait delivers before restoring the caller mask") {
     world.run();
     ASSERT_TRUE(world.rewrote);
     ASSERT_TRUE(!world.alpha.signals->wait_restore_pending);
-    const auto  kContext = (g_fake_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
-    const auto* context  = cinux::base::PtrAt<const cinux::proc::SigReturnContext>(kContext);
+    const auto  kContext = (g_fake_rsp - 128 - sizeof(cinux::arch::SigReturnContext)) & ~0xFULL;
+    const auto* context  = cinux::base::PtrAt<const cinux::arch::SigReturnContext>(kContext);
     ASSERT_TRUE(context->old_blocked.has(bit_for(kSigInt)));
     ASSERT_TRUE(world.alpha.signals->blocked.has(bit_for(kSigInt)));
 }
@@ -387,7 +388,7 @@ TEST("sigsuspend: pending signal uses temporary mask then sigreturn restores ori
         site.frame.user_rsp = g_fake_rsp;
         site.frame.rax = static_cast<unsigned long long>(-cinux::syscall::kEintr);
         site.rewrote = DeliverPendingSignals(site.frame);
-        const auto context = (g_fake_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
+        const auto context = (g_fake_rsp - 128 - sizeof(cinux::arch::SigReturnContext)) & ~0xFULL;
         site.frame.user_rsp = context;
         site.second_ok = cinux::syscall::HandleRtSigreturn(site.frame) == -cinux::syscall::kEintr &&
                          site.alpha.signals->blocked.raw == bit_for(kSigInt).raw;
@@ -437,7 +438,7 @@ TEST("signal delivery: an action promising a restorer returns to it, not the tra
     world.run();
     ASSERT_TRUE(world.rewrote);
     const unsigned long long kContext =
-        (g_fake_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
+        (g_fake_rsp - 128 - sizeof(cinux::arch::SigReturnContext)) & ~0xFULL;
     const unsigned long long kReturnSlot = kContext - 8;
     ASSERT_EQ(
         *cinux::base::PtrAt<const unsigned long long>(static_cast<unsigned long>(kReturnSlot)),
@@ -462,7 +463,7 @@ TEST("signal delivery: without the restorer flag the kernel trampoline keeps the
     world.run();
     ASSERT_TRUE(world.rewrote);
     const unsigned long long kContext =
-        (g_fake_rsp - 128 - sizeof(cinux::proc::SigReturnContext)) & ~0xFULL;
+        (g_fake_rsp - 128 - sizeof(cinux::arch::SigReturnContext)) & ~0xFULL;
     const unsigned long long kReturnSlot = kContext - 8;
     ASSERT_EQ(
         *cinux::base::PtrAt<const unsigned long long>(static_cast<unsigned long>(kReturnSlot)),
@@ -850,7 +851,7 @@ TEST("signal delivery: siginfo has sender identity and Linux ucontext edits surv
             return;
         }
         auto* info    = reinterpret_cast<const unsigned int*>(site.frame.rsi);
-        auto* context = reinterpret_cast<cinux::proc::SignalUserContext*>(site.frame.rdx);
+        auto* context = reinterpret_cast<cinux::arch::SignalUserContext*>(site.frame.rdx);
         site.first_ok = info[0] == kSigUsr1 && info[2] == 0 && info[4] == site.alpha.tgid &&
                         info[5] == 123 && context->registers[15] == g_fake_rsp &&
                         context->registers[16] == 0x401234;
@@ -940,7 +941,7 @@ TEST("signal delivery: sigreturn restores the interrupted FPU image and refuses 
         site.first_ok = site.alpha.entry_fpu.words[20] == 0x123456789abcdefULL;
         SendSignal(site.alpha, kSigUsr1);
         DeliverPendingSignals(site.frame);
-        auto* image = reinterpret_cast<cinux::proc::SigReturnContext*>(site.frame.user_rsp + 8);
+        auto* image = reinterpret_cast<cinux::arch::SigReturnContext*>(site.frame.user_rsp + 8);
         image->fpu.words[3] |= 0x80000000ULL;
         site.frame.user_rsp += 8;
         cinux::syscall::HandleRtSigreturn(site.frame);

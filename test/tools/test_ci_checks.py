@@ -173,6 +173,111 @@ __attribute__((constructor)) static void loaded(void) { puts("existing-preload")
         self.assertEqual(result.returncode, -15, result.stderr)
 
 
+class BuildGraphTests(unittest.TestCase):
+    def test_helper_files_are_not_architecture_profiles(self):
+        with tempfile.TemporaryDirectory(prefix='cinux-target-') as build:
+            result = subprocess.run(['cmake', '-S', ROOT, '-B', build,
+                                     '-DCINUX_ARCHITECTURE=target'], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Unknown CINUX_ARCHITECTURE', result.stderr)
+
+    def test_custom_run_volume_never_reaches_kernel_tests(self):
+        # Configure only the device and test modules. No kernel compiler or VM required.
+        with tempfile.TemporaryDirectory(prefix='cinux-volume-') as tmp:
+            work = pathlib.Path(tmp)
+            (work / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
+project(Devices NONE)
+enable_testing()
+set(CINUX_QEMU_ACCEL tcg CACHE STRING "")
+set(CINUX_QEMU_PROGRAM "${CMAKE_COMMAND}" CACHE STRING "")
+set(CINUX_QEMU_SLIRP_WAKEUP OFF CACHE BOOL "")
+set(CINUX_QEMU_ROOTFS "${CMAKE_BINARY_DIR}/my disk.ext2" CACHE FILEPATH "")
+set(CINUX_EXT2_KTEST_IMG "${CMAKE_BINARY_DIR}/fixture.img")
+set(CINUX_KTEST_NAMES example)
+add_custom_target(boot_ktest_example)
+set_property(TARGET boot_ktest_example PROPERTY CINUX_IMAGE example.img)
+add_custom_target(ext2_ktest_img)
+include("${MODULES}/qemu/devices.cmake")
+include("${MODULES}/test/kernel.cmake")
+''')
+            build = work / 'build'
+            subprocess.run(['cmake', '-S', work, '-B', build, f'-DMODULES={ROOT / "cmake"}'],
+                           capture_output=True, check=True)
+            self.assertIn('my disk.ext2', (build / 'qemu-device-args.txt').read_text())
+            tests = json.loads(subprocess.check_output(
+                ['ctest', '--test-dir', build, '--show-only=json-v1']))['tests']
+            self.assertEqual(len(tests), 2)
+            for case in tests:
+                devices = next(s for s in case['command'] if s.startswith('-DQEMU_DEVICE_ARGS='))
+                self.assertIn('fixture.img,if=none,id=spare', devices)
+                self.assertNotIn('my disk.ext2', devices)
+
+
+class CardLayoutTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='cinux-card-')
+        self.addCleanup(temporary.cleanup)
+        self.work = pathlib.Path(temporary.name)
+        self.card = self.work / 'card.img'
+        self.layout = ROOT / 'scripts/create/meta/cinux-x86_64.json'
+        self.command = [sys.executable, ROOT / 'scripts/create/assemble_image.py',
+                        '--output', self.card]
+        for name in ('mbr', 'stage2', 'kernel', 'volume'):
+            path = self.work / name
+            path.write_bytes(name.encode().ljust(512, b'!'))
+            self.command.extend(['--source', f'{name}={path}'])
+
+    def test_first_partition_follows_kernel_at_mib_boundary(self):
+        kernel_start = 32 * 512
+        for extra, sector in ((0, 2048), (1, 4096)):
+            with self.subTest(extra=extra):
+                kernel = b'K' * (1024 * 1024 - kernel_start + extra)
+                (self.work / 'kernel').write_bytes(kernel)
+                subprocess.run(self.command + ['--layout', self.layout], check=True, capture_output=True)
+                data = self.card.read_bytes()
+                self.assertEqual(data[kernel_start:kernel_start + len(kernel)], kernel)
+                self.assertEqual(int.from_bytes(data[454:458], 'little'), sector)
+                self.assertEqual(int.from_bytes(data[458:462], 'little'), 1)
+                self.assertEqual(data[sector * 512:], (self.work / 'volume').read_bytes())
+
+    def test_overlapping_fixed_payloads_are_rejected_before_writing(self):
+        layout = json.loads(self.layout.read_text())
+        volume = next(e for e in layout['entries'] if e['name'] == 'volume')
+        del volume['align_lba']
+        volume['at_lba'] = 32
+        bad = self.work / 'invalid.json'
+        bad.write_text(json.dumps(layout))
+        self.card.write_bytes(b'previous image')
+        for mode in (['--plan'], []):
+            result = subprocess.run(self.command + ['--layout', bad] + mode,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('overlaps kernel', result.stderr)
+            self.assertEqual(self.card.read_bytes(), b'previous image')
+
+
+class ArmBootTests(unittest.TestCase):
+    def test_boot_requires_every_literal_from_this_run(self):
+        with tempfile.TemporaryDirectory(prefix='cinux-arm-') as temporary:
+            work = pathlib.Path(temporary)
+            qemu = work / 'fake-qemu'
+            qemu.write_text(f'#!{sys.executable}\n' +
+                            'import sys\nassert "-snapshot" in sys.argv\nprint("banner + [ok]")\n')
+            qemu.chmod(0o755)
+            log = work / 'serial.log'
+            command = ['cmake', f'-DQEMU_PROGRAM={qemu}', f'-DSERIAL_LOG={log}',
+                       '-DIMAGE_FILE=kernel', '-DSD_FILE=card', '-DRUN_SECONDS=1',
+                       '-DEXPECTED=banner + [ok]']
+            runner = ['-P', str(ROOT / 'cmake/qemu/armv7/boot_check.cmake')]
+            subprocess.run(command + runner, check=True, timeout=5, capture_output=True)
+            log.write_text('banner + [ok]\nprevious boot\n')
+            result = subprocess.run(command + ['-DEXPECTED_EXTRA=previous boot'] + runner,
+                                    timeout=5, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('previous boot', result.stderr)
+            self.assertNotIn('previous boot', log.read_text())
+
+
 class InventoryTests(unittest.TestCase):
     def test_removing_a_suite_fails_even_when_other_suites_remain(self):
         baseline = json.loads((ROOT / 'test/ctest-baseline.json').read_text())
@@ -246,7 +351,8 @@ int main() {
                 [compiler, '-std=c++23', '-O0', '-D_GLIBCXX_ASSERTIONS',
                  '-I', str(work / 'generated'), '-I', str(ROOT),
                  '-I', str(ROOT / 'base/include'), str(source),
-                 str(ROOT / 'kernel/lib/assert.cpp'), str(ROOT / 'base/src/format/entry.cpp'),
+                 str(ROOT / 'kernel/lib/assert.cpp'), str(ROOT / 'kernel/boot/print.cpp'),
+                 str(ROOT / 'base/src/format/entry.cpp'),
                  str(ROOT / 'base/src/format/radix.cpp'), '-o', str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

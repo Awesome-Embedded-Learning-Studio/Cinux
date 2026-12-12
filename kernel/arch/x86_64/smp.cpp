@@ -19,7 +19,7 @@
 #include "kernel/arch/x86_64/msr.hpp"
 #include "kernel/arch/x86_64/page.hpp"
 #include "kernel/arch/x86_64/per_cpu.hpp"
-#include "kernel/arch/x86_64/per_cpu_config.hpp"
+#include "kernel/arch/per_cpu_config.hpp"
 #include "kernel/arch/x86_64/platform/acpi/acpi.hpp"
 #include "kernel/arch/x86_64/platform/acpi/madt.hpp"
 #include "kernel/arch/x86_64/platform/apic/local_apic.hpp"
@@ -52,6 +52,21 @@ void                       ApEntryLong();
 namespace cinux::arch::smp {
 
 namespace {
+
+/**
+ * @brief         Makes every other online processor drop its stale translations.
+ * @note          Call it after this processor rewrote or removed page
+ *                table entries another processor may still have cached,
+ *                and before giving any removed frame back. The call
+ *                waits for the other processors to acknowledge, so it
+ *                must run outside every spin lock those processors wait
+ *                on: they acknowledge from an interrupt handler, which
+ *                never runs while they spin with interrupts masked.
+ * @since         0.9.1
+ * @ingroup       kernel_arch
+ */
+void FlushRemoteTlbs();
+
 
 constexpr unsigned int kReadyMagic     = 0xA5C0FFEE;
 constexpr uint32_t     kInitialCounter = base::bit::Ones<uint32_t>(32);
@@ -276,6 +291,8 @@ void HandleTlbFlushInterrupt() {
     g_tlb_flushed[per_cpu::PerCpu::self().cpu_id].store(kSeen, std::memory_order_release);
 }
 
+namespace {
+
 void FlushRemoteTlbs() {
     // The acknowledgment excludes this CPU, so the waiter must stay here
     // even though it enables interrupts to receive concurrent requests.
@@ -306,6 +323,8 @@ void FlushRemoteTlbs() {
     }
     cinux::arch::RestoreIrq(kFlags);
 }
+
+}  // namespace
 
 const CpuMechanisms& Mechanisms(unsigned int cpu) {
     base::safety::Check(cpu < OnlineCpuCount(), "mechanism read of offline CPU");

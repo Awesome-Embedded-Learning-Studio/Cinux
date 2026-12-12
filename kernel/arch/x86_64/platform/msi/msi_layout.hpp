@@ -28,12 +28,6 @@
 
 namespace cinux::driver::msi {
 
-/// @brief The MSI capability's id in a capability list.
-inline constexpr uint8_t kMsiCapId = 0x05;
-
-/// @brief The MSI-X capability's id in a capability list.
-inline constexpr uint8_t kMsixCapId = 0x11;
-
 /**
  * @brief   What the MSI capability told us about itself.
  * @note    Address and data words come back as the device keeps them —

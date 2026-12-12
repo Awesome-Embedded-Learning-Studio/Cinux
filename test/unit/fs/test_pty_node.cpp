@@ -15,7 +15,7 @@
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/syscall/sys_read.hpp"
+#include "kernel/syscall/io/sys_read.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "test_assert.hpp"
 

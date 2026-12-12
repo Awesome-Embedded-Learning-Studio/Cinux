@@ -193,7 +193,7 @@ bool EhciHost::init(uint64_t base) {
     for (unsigned int port = 1; port <= ports_ && port <= kPortCeiling; ++port) {
         write32(op_base_ + kRegPortSc + ((port - 1) * 4U), kPortPower);
     }
-    SeatPrimaryHost(this);
+    RegisterHost(*this);
     return true;
 }
 

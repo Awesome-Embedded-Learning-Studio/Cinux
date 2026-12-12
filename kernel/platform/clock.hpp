@@ -2,9 +2,6 @@
  * @file    clock.hpp
  * @brief   The machine's clock sources: a fine-grained counter and a tick source.
  *
- * Forwarding include: what backs this facility is the port's business.
- * A machine without it answers absent and the driver refuses to start,
- * which is the contract every consumer already checks.
  *
  * @author  Charliechen114514
  * @date    2026-11-12
@@ -16,4 +13,15 @@
 
 #pragma once
 
-#include "cinux/platform/clock.hpp"
+namespace cinux::platform {
+
+/// Is a fine-grained free-running timer available for bounded device waits?
+[[nodiscard]] bool HasFineClock();
+
+/// Nanoseconds since boot, or zero when the port has only the coarse tick.
+[[nodiscard]] unsigned long long FineClockNanoseconds();
+
+/// Wall seconds at boot, or zero on boards without a real-time clock.
+[[nodiscard]] unsigned long long BootWallSeconds();
+
+}  // namespace cinux::platform

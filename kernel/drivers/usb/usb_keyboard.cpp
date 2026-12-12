@@ -73,7 +73,7 @@ bool UsbKeyboard::init() {
     }
     usb::KeyboardEp keyboard{};
     for (usb::HostDriver* candidate : usb::Hosts()) {
-        if (candidate != nullptr && device_.enumerate(*candidate, 1, keyboard)) {
+        if (device_.enumerate(*candidate, 1, keyboard)) {
             host_ = candidate;
             break;
         }

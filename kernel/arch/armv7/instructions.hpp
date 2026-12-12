@@ -29,9 +29,4 @@ inline void CpuIdle() {
     asm volatile("wfi");
 }
 
-/// Instruction synchronization barrier.
-inline void InstructionBarrier() {
-    asm volatile("isb" ::: "memory");
-}
-
 }  // namespace cinux::arch

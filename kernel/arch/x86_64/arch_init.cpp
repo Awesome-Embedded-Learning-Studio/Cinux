@@ -11,6 +11,9 @@
 #include "kernel/arch/x86_64/platform/acpi/acpi.hpp"
 #include "kernel/arch/x86_64/platform/acpi/madt.hpp"
 #include "kernel/arch/x86_64/platform/apic/local_apic.hpp"
+#include "kernel/arch/x86_64/platform/hpet/hpet.hpp"
+#include "kernel/arch/x86_64/platform/pit/pit.hpp"
+#include "kernel/time/tick.hpp"
 #include "kernel/arch/x86_64/protections.hpp"
 #include "kernel/arch/x86_64/registers.hpp"
 #include "kernel/arch/x86_64/smp.hpp"
@@ -62,6 +65,14 @@ void SeedKernelRandom() {
 void EnableCoreProtections() {
     cinux::arch::EnableCoreProtections();
     Println("[kern] cr4 %X after core protections", ReadCr4());
+}
+
+void InitTick() {
+    time::Tick::self().init(driver::Pit::self());
+}
+
+bool InitFineClock() {
+    return driver::Hpet::self().init(driver::acpi::FindRootPointer());
 }
 
 void InstallInterruptStubs() {

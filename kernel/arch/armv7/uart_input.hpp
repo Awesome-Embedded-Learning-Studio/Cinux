@@ -51,13 +51,4 @@ void NoteSerialByte(char character);
 /// The pointer's seat: real but quiet, no source on this board.
 [[nodiscard]] cinux::driver::EventStream& BoardPointerEvents();
 
-/**
- * @brief         Drains the UART receive line into the key stream.
- * @note          Non-blocking: takes whatever waits, publishes one
- *                press and release per byte, closes each with a
- *                report. Call from the tick or console poll path.
- * @since         0.1.0
- * @ingroup kernel_arch
- */
-
 }  // namespace cinux::armv7

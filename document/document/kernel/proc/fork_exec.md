@@ -2,14 +2,14 @@
 
 ## 功能概述
 
-这一页咱们把一个进程怎么被复制、怎么被换成另一个程序、退出之后怎么被父亲收回，按当前源码完整地走一遍。咱们的分工是这样的：fork 与 clone 负责造副本，它们的本体在 `kernel/proc/fork.cpp` 与 `kernel/proc/clone.cpp`，系统调用的入口在 `kernel/syscall/sys_fork.cpp` 与 `sys_clone.cpp` 里。副本的地址空间靠写时复制（CoW）跟父亲共享页面，咱们的引擎住在 `kernel/mm/cow.cpp` 里。execve 负责把当前任务的世界整个换掉，它的本体在 `kernel/syscall/sys_exec.cpp`。退出与回收落在 `kernel/syscall/sys_exit.cpp` 和调度器的 `exit_current`、`wait_child` 手里，wait 的系统调用接口则是 `kernel/syscall/sys_wait.cpp` 里的 wait4 与 waitid。Task 的字段、调度器的名册和 sink 接缝，咱们在[进程与调度器](process_and_scheduler.md)里已经走过一遍，那一页是这个模型的地基，咱们只在用到的地方回指它。
+这一页咱们把一个进程怎么被复制、怎么被换成另一个程序、退出之后怎么被父亲收回，按当前源码完整地走一遍。咱们的分工是这样的：fork 与 clone 负责造副本，它们的本体在 `kernel/proc/fork.cpp` 与 `kernel/proc/clone.cpp`，系统调用的入口在 `kernel/syscall/proc/sys_fork.cpp` 与 `sys_clone.cpp` 里。副本的地址空间靠写时复制（CoW）跟父亲共享页面，咱们的引擎住在 `kernel/mm/cow.cpp` 里。execve 负责把当前任务的世界整个换掉，它的本体在 `kernel/syscall/proc/sys_exec.cpp`。退出与回收落在 `kernel/syscall/proc/sys_exit.cpp` 和调度器的 `exit_current`、`wait_child` 手里，wait 的系统调用接口则是 `kernel/syscall/proc/sys_wait.cpp` 里的 wait4 与 waitid。Task 的字段、调度器的名册和 sink 接缝，咱们在[进程与调度器](process_and_scheduler.md)里已经走过一遍，那一页是这个模型的地基，咱们只在用到的地方回指它。
 
 ## fork：一个不落座的副本
 
 系统调用的入口写得很薄，咱们把 `sys_fork.cpp` 里全部的动作看完：咱们调 BuildForkChild 造出孩子，跟着咱们把孩子 seat 进调度器，给孩子领上了属于他的 pid，最后把孩子的 pid 当返回值交给父亲。孩子那一侧拿到的 0 不是咱们的路径写的，它出自汇编：孩子的入口 ForkChildEntry 在 `kernel/arch/x86_64/syscall.S`，等它恢复完了寄存器之后，执行的便是 `xorq %rax, %rax` 这一句，然后就跟着 sysretq 回到咱们的 ring 3。于是在同一次 fork 的调用里，父亲从 HandleFork 的返回值里拿到 pid，而孩子从自己的入口里拿到 0，两边的差别被压缩在一个寄存器里。
 
 ```cpp
-// kernel/syscall/sys_fork.cpp
+// kernel/syscall/proc/sys_fork.cpp
 long long HandleFork(const SyscallFrame& frame) {
     proc::Task* const kChild = proc::BuildForkChild(reinterpret_cast<unsigned long long>(&frame));
     if (kChild == nullptr) {
@@ -85,7 +85,7 @@ HandleExecve 是这一页里最长的一条路径，咱们分四段走。头一�
 第四段是入口的栈面。咱们把 argv、envp、auxv 连同程序名一起拼成一张入口图像，WriteEntryPicture 把它写进内核的缓冲，map_entry_stack 再一页一页映射到新空间顶部的栈区，栈区的大小取的是 rlimit 和可用空间里小的那个，太小的图像用 -E2BIG 拒掉。到这里新世界就齐了，接下来是换装的那组动作，咱们动手的顺序不能乱：
 
 ```cpp
-// kernel/syscall/sys_exec.cpp
+// kernel/syscall/proc/sys_exec.cpp
 kSelf->signals.reset();
 kSelf->keep_capabilities = false;
 kSelf->clear_child_tid = 0;
@@ -129,13 +129,13 @@ kSelf->state = TaskState::kBlocked;
 
 ## 源码位置
 
-- `kernel/syscall/sys_fork.cpp` — HandleFork 的入口，造孩子、seat、返回 pid
+- `kernel/syscall/proc/sys_fork.cpp` — HandleFork 的入口，造孩子、seat、返回 pid
 - `kernel/proc/fork.hpp`、`kernel/proc/fork.cpp` — BuildForkChild，孩子的三大件、继承清单、栈深检查
-- `kernel/syscall/sys_clone.cpp`、`kernel/proc/clone.hpp`、`kernel/proc/clone.cpp` — HandleClone 的检查、ClonePlan、标志位覆盖
+- `kernel/syscall/proc/sys_clone.cpp`、`kernel/proc/clone.hpp`、`kernel/proc/clone.cpp` — HandleClone 的检查、ClonePlan、标志位覆盖
 - `kernel/mm/cow.hpp`、`kernel/mm/cow.cpp` — MarkPageShared、CloneSharedSpace、TryResolvePageFault、ReleaseFrame、InstallResolver
-- `kernel/syscall/sys_exec.hpp`、`kernel/syscall/sys_exec.cpp` — HandleExecve 的完整换装路径
+- `kernel/syscall/proc/sys_exec.hpp`、`kernel/syscall/proc/sys_exec.cpp` — HandleExecve 的完整换装路径
 - `kernel/loader/loader.hpp` — LoadElfIntoSpace、入口图像与解释器装载
-- `kernel/syscall/sys_wait.cpp` — HandleWait4 与 HandleWaitid
-- `kernel/syscall/sys_exit.cpp` — HandleExit，exit 与 exit_group 共用
+- `kernel/syscall/proc/sys_wait.cpp` — HandleWait4 与 HandleWaitid
+- `kernel/syscall/proc/sys_exit.cpp` — HandleExit，exit 与 exit_group 共用
 - `kernel/proc/scheduler.cpp` — exit_current、wait_child、take_zombie_child、detach_offspring、reap_pending
 - `kernel/arch/x86_64/syscall.S` — SyscallEntry 的返回尾与 ForkChildEntry 的 rax 清零

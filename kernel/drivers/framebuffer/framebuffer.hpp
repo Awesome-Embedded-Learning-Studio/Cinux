@@ -26,19 +26,6 @@
 
 namespace cinux::driver {
 
-/// The one color this console grammar speaks: paint or erase.
-struct Paint {
-    uint8_t red;
-    uint8_t green;
-    uint8_t blue;
-};
-
-/// White on the common XRGB layout.
-inline constexpr Paint kInk{.red = 0xFF, .green = 0xFF, .blue = 0xFF};
-
-/// The backdrop every glyph hole gets.
-inline constexpr Paint kPaper{.red = 0x00, .green = 0x00, .blue = 0x00};
-
 /// The mapped linear framebuffer as a singleton device.
 class Framebuffer : public cinux::base::Singleton<Framebuffer> {
     friend class cinux::base::Singleton<Framebuffer>;

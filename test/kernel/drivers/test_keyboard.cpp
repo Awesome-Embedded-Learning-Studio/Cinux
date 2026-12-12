@@ -9,7 +9,7 @@
 #include "kernel/drivers/input/input_config.hpp"
 #include "kernel/drivers/keyboard/keyboard.hpp"
 #include "kernel/drivers/mouse/ps2_mouse.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "test_assert.hpp"
 #include "test_case.hpp"  // NOLINT(misc-include-cleaner) consumed by the TEST() macro body
@@ -32,7 +32,7 @@ constexpr uint8_t kCommandInjectByte = 0xD2;
 constexpr unsigned long long kWaitBudgetNanoseconds = 2000000000ULL;
 
 bool within_budget(unsigned long long deadline) {
-    return cinux::syscall::MonotonicNanoseconds() < deadline;
+    return cinux::time::MonotonicNanoseconds() < deadline;
 }
 
 void inject_byte(uint8_t raw_byte) {
@@ -44,7 +44,7 @@ void inject_byte(uint8_t raw_byte) {
 
 bool await_event() {
     const unsigned long long kDeadline =
-        cinux::syscall::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
+        cinux::time::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
     while (!cinux::driver::Keyboard::self().poll()) {
         if (!within_budget(kDeadline)) {
             return false;
@@ -65,7 +65,7 @@ void inject_second(uint8_t raw_byte) {
 
 bool await_stream(const cinux::driver::EventStream& stream) {
     const unsigned long long kDeadline =
-        cinux::syscall::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
+        cinux::time::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
     while (!stream.poll()) {
         if (!within_budget(kDeadline)) {
             return false;
@@ -76,7 +76,7 @@ bool await_stream(const cinux::driver::EventStream& stream) {
 
 bool await_stream_owner(const cinux::driver::EventStream& stream, const void* owner) {
     const unsigned long long kDeadline =
-        cinux::syscall::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
+        cinux::time::MonotonicNanoseconds() + kWaitBudgetNanoseconds;
     while (!stream.poll(owner)) {
         if (!within_budget(kDeadline)) {
             return false;

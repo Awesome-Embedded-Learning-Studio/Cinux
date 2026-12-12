@@ -1,7 +1,7 @@
 #include "kernel/arch/x86_64/gdt.hpp"
 
 #include "kernel/arch/x86_64/per_cpu.hpp"
-#include "kernel/arch/x86_64/per_cpu_config.hpp"
+#include "kernel/arch/per_cpu_config.hpp"
 #include "kernel/arch/x86_64/tss.hpp"
 
 namespace cinux::arch::gdt {

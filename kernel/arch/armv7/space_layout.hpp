@@ -4,7 +4,7 @@
  *
  * There is no direct-map window on this port yet: the translation tables
  * map physical to virtual one to one, so the conversions are the identity.
- * The user half ends where the classic 3G/1G split puts it.
+ * The user window ends at the base of the kernel identity map.
  *
  * @author  Charliechen114514
  * @date    2026-11-12
@@ -17,18 +17,16 @@
 #pragma once
 
 #include "cinux/literal_types.hpp"
-#include "kernel/arch/armv7/page.hpp"
 
 namespace cinux::arch::space {
 
 using cinux::base::operator""_KiB;
 using cinux::base::operator""_MiB;
 
-/// The task's own window: every first-level slot from 1 GiB up to the
-/// heap reservation's base belongs to the world, and the kernel half
-/// below 1 GiB is the identity map's. A new world starts with these
-/// slots empty and fills them on demand, one private second level at a
-/// time.
+/**
+ * @brief   Test whether a first-level slot belongs to a task's private window.
+ * @return  True for slots from 1 GiB up to the kernel identity map at 2 GiB.
+ */
 constexpr bool IsUserSlot(unsigned long index) {
     return index >= (0x40000000UL >> 20U) && index < (0x80000000UL >> 20U);
 }
@@ -48,7 +46,6 @@ inline constexpr unsigned long kHeapReserveBytes = 16_MiB;
 inline constexpr unsigned long kUserTop = 0x80000000UL;
 
 // The user-space seats for a 32-bit address space.
-inline constexpr unsigned long kUserNullTop         = 64_KiB;
 inline constexpr unsigned long kUserInterpreterBase = 0x50000000UL;  // 1.25 GiB
 inline constexpr unsigned long kUserExecImageBase   = 0x40000000UL;  // the window's foot
 // The window seats the program and its break low, the mmap band above,
@@ -57,10 +54,6 @@ inline constexpr unsigned long kUserBrkMmapSplit    = 0x60000000UL;
 inline constexpr unsigned long kUserMmapTop         = 0x7FEDE000UL;
 inline constexpr unsigned long kBrkSlideBytes       = 64_KiB;
 inline constexpr unsigned long kMmapSlideBytes      = 128_KiB;
-inline constexpr unsigned long kUserStackTop        = kUserTop - cinux::arch::page::kSize;
-inline constexpr unsigned long kUserStackBytes      = 1_MiB;
-inline constexpr unsigned long kUserStackBottom =
-    kUserStackTop - kUserStackBytes - cinux::arch::page::kSize;
 
 /**
  * @brief         Identity translation on this port.

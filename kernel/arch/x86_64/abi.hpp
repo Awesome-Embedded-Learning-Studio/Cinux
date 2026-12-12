@@ -21,6 +21,8 @@
 
 #include <cstdint>
 
+#include "kernel/arch/abi/record_layout.hpp"
+
 namespace cinux::arch::abi {
 
 /// ELF class this ABI runs: 2 is ELFCLASS64.
@@ -32,43 +34,8 @@ inline constexpr std::uint16_t kElfMachine = 0x3E;
 /// One word of the exec initial-stack ABI: the System V startup frame
 /// speaks 8-byte words whatever the kernel build's own word width is.
 using AbiWord = unsigned long long;
-
-/// Bytes one initial-stack word occupies on the wire.
-inline constexpr unsigned long kAbiWordBytes = sizeof(AbiWord);
-
-/// The scatter-gather vector as this ABI lays it out: a pointer and a
-/// length, eight bytes each, packed with no padding.
-inline constexpr unsigned long kIovecBytes        = 16;
-inline constexpr unsigned long kIovecBaseOffset   = 0;
-inline constexpr unsigned long kIovecBaseBytes    = 8;
-inline constexpr unsigned long kIovecLengthOffset = 8;
-inline constexpr unsigned long kIovecLengthBytes  = 8;
-
-
-/**
- * @brief One stat record as this ABI lays it out.
- * @note  The kernel fills a caller's record field by field at these
- *        byte offsets, so a libc built for this ABI reads its own
- *        struct stat rather than one shaped for another machine.
- */
-struct StatLayout {
-    unsigned long bytes;
-    unsigned long dev_off, dev_size;
-    unsigned long ino_off, ino_size;
-    unsigned long ino_low_off, ino_low_size;  ///< legacy 32-bit ino, zero when absent
-    unsigned long mode_off, mode_size;
-    unsigned long links_off, links_size;
-    unsigned long uid_off, uid_size;
-    unsigned long gid_off, gid_size;
-    unsigned long rdev_off, rdev_size;
-    unsigned long size_off, size_size;
-    unsigned long blksize_off, blksize_size;
-    unsigned long blocks_off, blocks_size;
-    unsigned long atime_off, atime_nsec_off;
-    unsigned long mtime_off, mtime_nsec_off;
-    unsigned long ctime_off, ctime_nsec_off;
-    unsigned long time_size;
-};
+using TimeWord = std::int64_t;
+static_assert(sizeof(AbiWord) == 8);
 
 /// The x86-64 record: eight-byte fields, the shape Linux documents.
 inline constexpr StatLayout kStatLayout = {
@@ -105,20 +72,12 @@ inline constexpr StatLayout kStatLayout = {
 };
 
 /**
- * @brief One fb_fix_screeninfo as this ABI lays it out.
- * @note  The record mixes 32-bit fields with `unsigned long` ones, so
- *        its width and the placement of smem_start/line_length follow
- *        the ABI rather than one machine's furniture.
+ * @brief The 64-bit stat record: the shape EABI's stat64 spells.
+ * @note  A 64-bit port has one stat record, so this names the same
+ *        layout there. EABI's stat64 is not its stat: every field is
+ *        wider, so size and ino sit four and eight bytes later.
  */
-struct FbFixLayout {
-    unsigned long bytes;
-    unsigned long smem_start_off, smem_start_size;
-    unsigned long smem_len_off;
-    unsigned long line_length_off;
-    unsigned long mmio_start_off, mmio_start_size;
-    unsigned long mmio_len_off;
-    unsigned long capabilities_off;
-};
+inline constexpr StatLayout kStat64Layout = kStatLayout;
 
 /// x86-64: eight-byte `unsigned long`s, 80 bytes with alignment holes.
 inline constexpr FbFixLayout kFbFixLayout = {
@@ -133,111 +92,4 @@ inline constexpr FbFixLayout kFbFixLayout = {
     .capabilities_off = 72,
 };
 
-/**
- * @brief One struct sigaction as this ABI lays it out.
- * @note  The handler, the flags and the restorer are pointer-width, so
- *        the record's size and the mask's offset follow the ABI rather
- *        than one machine's furniture.
- */
-struct SigActionLayout {
-    unsigned long bytes;
-    unsigned long handler_off, handler_size;
-    unsigned long flags_off, flags_size;
-    unsigned long restorer_off, restorer_size;
-    unsigned long mask_off, mask_size;
-};
-
-/// x86-64: four eight-byte words, 32 bytes.
-inline constexpr SigActionLayout kSigActionLayout = {
-    .bytes        = 32,
-    .handler_off  = 0,
-    .handler_size = 8,
-    .flags_off    = 8,
-    .flags_size   = 8,
-    .restorer_off = 16,
-    .restorer_size = 8,
-    .mask_off     = 24,
-    .mask_size    = 8,
-};
-
-/**
- * @brief One struct input_event as this ABI lays it out.
- * @note  The stamp's words are `long`s, so the record is 24 bytes with
- *        an eight-byte timeval on a 64-bit port and 16 bytes with a
- *        four-byte one on EABI.
- */
-struct InputEventLayout {
-    unsigned long bytes;
-    unsigned long seconds_off, seconds_size;
-    unsigned long micros_off, micros_size;
-    unsigned long type_off, type_size;
-    unsigned long code_off, code_size;
-    unsigned long value_off, value_size;
-};
-
-inline constexpr InputEventLayout kInputEventLayout = {
-    .bytes        = 24,
-    .seconds_off  = 0,
-    .seconds_size = 8,
-    .micros_off   = 8,
-    .micros_size  = 8,
-    .type_off     = 16,
-    .type_size    = 2,
-    .code_off     = 18,
-    .code_size    = 2,
-    .value_off    = 20,
-    .value_size   = 4,
-};
-
-/**
- * @brief One struct timespec (and one timeval) as this ABI lays it out.
- * @note  The two words are `long`s, so a 64-bit port carries sixteen
- *        bytes and EABI eight; a neutral reader that assumes sixteen
- *        would take the neighbouring word as nanoseconds.
- */
-struct TimePairLayout {
-    unsigned long bytes;
-    unsigned long seconds_off, seconds_size;
-    unsigned long nanoseconds_off, nanoseconds_size;
-};
-
-inline constexpr TimePairLayout kTimespecLayout = {
-    .bytes           = 16,
-    .seconds_off     = 0,
-    .seconds_size    = 8,
-    .nanoseconds_off = 8,
-    .nanoseconds_size = 8,
-};
-
-/// A timeval's second word is microseconds: same width, same offsets.
-inline constexpr TimePairLayout kTimevalLayout = kTimespecLayout;
-
-/**
- * @brief One timeval as this ABI lays it out: two eight-byte words.
- * @note  setitimer and getitimer hand the caller's record over whole, so
- *        the kernel reads this shape rather than a struct of its own
- *        word width. The EABI port spells the same two fields four
- *        bytes wide, which is a different record, not a narrower one.
- */
-struct Timeval {
-    std::int64_t seconds;
-    std::int64_t microseconds;
-};
-
-/// One itimerval: the reload interval first, then the value that fires.
-struct Itimerval {
-    Timeval interval;
-    Timeval value;
-};
-
-static_assert(sizeof(Timeval) == 16);
-static_assert(sizeof(Itimerval) == 32);
-
-/**
- * @brief The 64-bit stat record: the shape EABI's stat64 spells.
- * @note  A 64-bit port has one stat record, so this names the same
- *        layout there. EABI's stat64 is not its stat: every field is
- *        wider, so size and ino sit four and eight bytes later.
- */
-inline constexpr StatLayout kStat64Layout = kStatLayout;
 }  // namespace cinux::arch::abi

@@ -29,9 +29,8 @@ export interface AddressDecode {
   note: string
 }
 
-const ADDRESS_BITS = 48
 const INDEX_WIDTH = 9
-const INDEX_MASK = 0x1ffn
+const INDEX_MASK = (1n << BigInt(INDEX_WIDTH)) - 1n
 
 const LEVELS = [
   { name: 'PML4', low: 39 },

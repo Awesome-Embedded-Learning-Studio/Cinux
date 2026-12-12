@@ -21,7 +21,6 @@
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
 #include "kernel/syscall/syscall.hpp"
-#include "kernel/syscall/syscall_internal.hpp"
 
 namespace cinux::fs {
 
@@ -211,7 +210,7 @@ long long slave_answer_pgrp_set(Seat& seat, unsigned long long argument) {
 }
 
 long long slave_answer_ctty(Seat& seat, unsigned long long /*argument*/) {
-    proc::Task* const kSelf   = cinux::syscall::CurrentTask();
+    proc::Task* const kSelf   = proc::Scheduler::self().current();
     const bool        kLeader = kSelf->sid == kSelf->pid;
     if (!kLeader || kSelf->controlling_tty != nullptr) {
         return -syscall::kEperm;
@@ -345,7 +344,7 @@ public:
     [[nodiscard]] base::Result<FsNode> resolve(std::string_view path) {
         constexpr std::string_view kPrefix = "pts/";
         if (path == "tty") {
-            const proc::Task* const kSelf = cinux::syscall::CurrentTask();
+            const proc::Task* const kSelf = proc::Scheduler::self().current();
             if (kSelf->controlling_tty == nullptr) {
                 return base::KernelError::kNotFound;
             }

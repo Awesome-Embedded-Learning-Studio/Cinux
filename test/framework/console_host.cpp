@@ -14,7 +14,12 @@
  * @copyright Copyright (c) 2026
  */
 
-#include <cstdint>
+#include "kernel/console/console.hpp"
+#include "kernel/platform/input.hpp"
+
+namespace cinux::platform {
+void PumpInput() {}
+}  // namespace cinux::platform
 
 namespace cinux::console {
 

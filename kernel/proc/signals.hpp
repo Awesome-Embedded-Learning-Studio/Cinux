@@ -24,7 +24,6 @@
 #include "cinux/ref_count.hpp"
 #include "cinux/shared.hpp"
 #include "cinux/spin_mutex.hpp"
-#include "kernel/arch/context.hpp"
 #include "kernel/syscall/signal.hpp"
 #include "kernel/syscall/syscall.hpp"
 
@@ -62,21 +61,9 @@ struct SignalStack {
 /// True when rsp lies in this task's currently enabled alternate stack.
 bool OnSignalStack(const Task& task, unsigned long long rsp);
 
-#if !defined(__arm__)
-/// Linux x86-64 ucontext prefix and complete libc sigset storage.
-struct SignalUserContext {
-    unsigned long long flags = 0, link = 0;
-    unsigned long long stack_pointer = 0;
-    unsigned int       stack_flags = 2, padding = 0;
-    unsigned long long stack_size = 0;
-    unsigned long long registers[23]{};
-    unsigned long long fpstate = 0;
-    unsigned long long reserved[8]{};
-    unsigned long long mask[16]{};
-};
-static_assert(offsetof(SignalUserContext, registers) == 40);
-static_assert(offsetof(SignalUserContext, mask) == 296);
-#endif
+/// A complete, non-wrapping signal image must fit in one registered stack.
+[[nodiscard]] bool SignalStackContains(const Task& task, unsigned long long start,
+                                       unsigned long long bytes);
 
 /**
  * @brief         One task's whole signal world.
@@ -120,55 +107,7 @@ struct SignalState : cinux::base::RefCount<> {
  * @since         0.9.0
  * @ingroup       kernel_proc
  */
-[[nodiscard]] inline cinux::base::Shared<SignalState> CloneSignalState(const SignalState& source) {
-    cinux::base::Shared<SignalState> copy = cinux::base::MakeShared<SignalState>();
-    if (!copy.holds()) {
-        return copy;
-    }
-    for (unsigned long slot = 0; slot < cinux::syscall::kSignalCount; ++slot) {
-        copy->actions[slot] = source.actions[slot];
-    }
-    copy->blocked = source.blocked;
-    return copy;
-}
-
-/**
- * @brief         The image sigreturn restores, laid on the user stack.
- * @note          The sixteen frame words ride in SyscallFrame order so
- *                the copy is a straight field-for-field mirror; the
- *                blocked set travels with them because delivery widened
- *                it and only the returning handler knows the old value.
- *                Sized to a multiple of sixteen so the slot above it
- *                stays aligned.
- * @since         0.1.0
- * @ingroup       kernel_proc
- */
-struct alignas(16) SigReturnContext {
-    unsigned long long     user_rsp{};   ///< The interrupted stack pointer.
-    unsigned long long     rcx{};        ///< The interrupted return address.
-    unsigned long long     r11{};        ///< The interrupted flags.
-    unsigned long long     rax{};        ///< The interrupted accumulator.
-    unsigned long long     rdi{};        ///< First argument register.
-    unsigned long long     rsi{};        ///< Second argument register.
-    unsigned long long     rdx{};        ///< Third argument register.
-    unsigned long long     r10{};        ///< Fourth argument register.
-    unsigned long long     r8{};         ///< Fifth argument register.
-    unsigned long long     r9{};         ///< Sixth argument register.
-    unsigned long long     rbx{};        ///< Callee-saved.
-    unsigned long long     rbp{};        ///< Callee-saved.
-    unsigned long long     r12{};        ///< Callee-saved.
-    unsigned long long     r13{};        ///< Callee-saved.
-    unsigned long long     r14{};        ///< Callee-saved.
-    unsigned long long     r15{};        ///< Callee-saved.
-    cinux::syscall::SigSet old_blocked;  ///< The mask before delivery widened it.
-    unsigned long long     reserved{};   ///< Delivery flags selecting the public ucontext.
-#if !defined(__arm__)
-    SignalUserContext context{};    ///< Handler-visible Linux ucontext.
-    unsigned char     info[128]{};  ///< Handler-visible Linux siginfo.
-    arch::FpuImage    fpu{};        ///< Interrupted x87, MXCSR and SSE state.
-#endif
-};
-static_assert(sizeof(SigReturnContext) % 16 == 0);
+[[nodiscard]] cinux::base::Shared<SignalState> CloneSignalState(const SignalState& source);
 
 /**
  * @brief         Whether a handler may be installed for this signal.

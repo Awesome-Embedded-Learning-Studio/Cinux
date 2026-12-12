@@ -25,7 +25,7 @@
 #include "kernel/proc/sync.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/time/tick.hpp"
 #include "test/mock/file_refs.hpp"
@@ -997,7 +997,7 @@ cinux::base::KernelError g_futex_timed_result = cinux::base::KernelError::kOk;
 void futex_timed_waiter_task() {
     g_futex_timed_result = cinux::proc::futex::ParkKernelWord(
         reinterpret_cast<unsigned long long>(&g_futex_word_a), 1, ~0U,
-        cinux::syscall::MonotonicNanoseconds() + 100000000ULL);
+        cinux::time::MonotonicNanoseconds() + 100000000ULL);
     g_futex_timed_awake = true;
     cinux::proc::Scheduler::self().exit_current();
 }
@@ -1093,7 +1093,7 @@ TEST("sched: a futex deadline drags the waiter out alone") {
     ASSERT_FALSE(g_futex_timed_awake);
     // The harness runs with the irq gates closed, so the deadline is
     // driven through the same entry the timer interrupt would take.
-    scheduler.on_timer_tick(cinux::syscall::MonotonicNanoseconds() + 200000000ULL);
+    scheduler.on_timer_tick(cinux::time::MonotonicNanoseconds() + 200000000ULL);
     scheduler.run_until_done();
     ASSERT_TRUE(g_futex_timed_awake);
     ASSERT_TRUE(g_futex_timed_result == cinux::base::KernelError::kTimedOut);

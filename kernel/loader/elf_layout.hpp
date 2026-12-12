@@ -29,9 +29,6 @@
 
 namespace cinux::loader {
 
-/// Magic a static ELF64 image opens with, little-endian view.
-inline constexpr std::uint8_t kElfMagic[4] = {0x7F, 'E', 'L', 'F'};
-
 /// The one program-header type the loader maps: a loadable segment.
 inline constexpr std::uint32_t kProgramLoad = 1;
 

@@ -60,8 +60,7 @@ add_custom_target(vesper_desk DEPENDS ${CINUX_VESPER_DESK})
 # small enough that per-test copies are cheap.
 set(CINUX_KTEST_FIXTURE_DIR ${CMAKE_BINARY_DIR}/ktest-fixture)
 file(MAKE_DIRECTORY ${CINUX_KTEST_FIXTURE_DIR}/etc)
-file(COPY ${CMAKE_SOURCE_DIR}/test/kernel/fs/fixtures/hello.txt
-     DESTINATION ${CINUX_KTEST_FIXTURE_DIR})
+configure_file(test/kernel/fs/fixtures/hello.txt "${CINUX_KTEST_FIXTURE_DIR}/hello.txt" COPYONLY)
 set(CINUX_EXT2_KTEST_IMG ${CMAKE_BINARY_DIR}/boot/ext2_ktest.img)
 add_custom_command(
     OUTPUT ${CINUX_EXT2_KTEST_IMG}
@@ -87,19 +86,12 @@ add_custom_command(
     OUTPUT ${CINUX_ECO_VOLUME}
     COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/create/build-eco-volume.sh
             ${CINUX_ECO_VOLUME} ${CMAKE_BINARY_DIR}
-    DEPENDS busybox_glibc hello_glibc user_ecotest toolchain_staging vesper_desk
+    DEPENDS ${CINUX_BUSYBOX_GLIBC} ${CINUX_HELLO_GLIBC} user_ecotest
+            ${CINUX_TOOLCHAIN_STAGING}/hello.s ${CINUX_VESPER_DESK}
+            ${CMAKE_SOURCE_DIR}/user/rootfs/buildroot/overlay/etc/init.d/desktop
+            ${CMAKE_SOURCE_DIR}/user/rootfs/buildroot/overlay/etc/resolv.conf
             user_hello user_ttydemo user_smpstress
             ${CMAKE_SOURCE_DIR}/scripts/create/ext2_seed/smp-stress.sh
             ${CMAKE_SOURCE_DIR}/scripts/create/build-eco-volume.sh
     COMMENT "ecosystem test volume (busybox + selfhost staging + test binaries)")
 add_custom_target(eco_img DEPENDS ${CINUX_ECO_VOLUME})
-
-# The buildroot lane loads before this file (it must precede the
-# terminal-lane return), so its configure-time DEPENDS on
-# toolchain_staging / vesper_desk saw empty lists. Wire the overlay
-# feed here, once both sides exist, whichever loads first.
-foreach(_buildroot_overlay_target native_build_overlay buildroot_volume buildroot_rootfs)
-    if(TARGET ${_buildroot_overlay_target})
-        add_dependencies(${_buildroot_overlay_target} toolchain_staging vesper_desk)
-    endif()
-endforeach()

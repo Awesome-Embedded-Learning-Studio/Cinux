@@ -4,15 +4,7 @@ import config from '../../../project.config'
 import { getBuildInfo } from './build-info'
 import { buildSidebar } from './sidebar'
 import { buildLocales } from './locales'
-import {
-  sharedMarkdown,
-  localSearchBoxAlias,
-  localSearchOptions,
-  applySharedPageData,
-  withSharedDrawio,
-  FONT_SIZE_SCRIPT,
-  SIDEBAR_WIDTH_SCRIPT,
-} from './shared'
+import { localSearchOptions, sharedSiteOptions, withSharedDrawio } from './shared'
 
 const buildInfo = getBuildInfo()
 const primaryCode = config.locales.find(l => l.default)?.code ?? config.locales[0]?.code ?? 'zh'
@@ -56,40 +48,7 @@ export default withSharedDrawio(defineConfig({
 
   locales: buildLocales(config),
 
-  vue: {
-    template: {
-      compilerOptions: {
-        // mermaid/katex 的自定义元素
-        isCustomElement: (tag) => tag.includes('-') || tag.includes('.'),
-      },
-    },
-  },
-
-  head: [
-    ['link', { rel: 'icon', href: config.favicon || `${config.base}favicon.svg` }],
-    ['meta', { name: 'theme-color', content: '#F5FAF8' }],
-    ['meta', { name: 'theme-color', content: '#0B1512', media: '(prefers-color-scheme: dark)' }],
-    ['script', {}, FONT_SIZE_SCRIPT],
-    ['script', {}, SIDEBAR_WIDTH_SCRIPT],
-  ],
-
-  markdown: sharedMarkdown,
-
-  async transformPageData(pageData) {
-    await applySharedPageData(pageData)
-  },
-
-  vite: {
-    resolve: {
-      alias: localSearchBoxAlias,
-    },
-    build: {
-      chunkSizeWarningLimit: 5000,
-    },
-    ssr: {
-      external: ['mermaid'],
-    },
-  },
+  ...sharedSiteOptions(),
 
   themeConfig: {
     nav: config.nav[primaryCode] || [],

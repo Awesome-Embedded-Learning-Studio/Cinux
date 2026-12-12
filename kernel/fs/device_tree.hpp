@@ -12,10 +12,14 @@
 
 #pragma once
 
+#include "cinux/result.hpp"
 #include "kernel/drivers/input/event_stream.hpp"
 #include "kernel/fs/devfs/devfs.hpp"
 
 namespace cinux::fs {
+class Vfs;
+struct FileTable;
+
 
 /**
  * @brief         Assembles the shared device tree onto one devfs.
@@ -32,6 +36,15 @@ namespace cinux::fs {
 void SeatDeviceTree(DevFs& devfs, driver::EventStream& primary_input,
                     driver::EventStream& pointer_input);
 
-
+/**
+ * @brief         Seats the console's stream at descriptors 0 through 2.
+ * @param[in,out] vfs    The mounted tree holding /dev/console.
+ * @param[in,out] table  The process's table receiving the stream.
+ * @note          One shared open serves all three seats, the shape
+ *                every lane's seated process inherits.
+ * @since         0.8.0
+ * @ingroup       kernel_fs
+ */
+[[nodiscard]] base::Result<void> SeatConsoleStreams(Vfs& vfs, FileTable& table);
 
 }  // namespace cinux::fs

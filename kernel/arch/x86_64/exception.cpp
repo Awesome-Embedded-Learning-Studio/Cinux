@@ -1,5 +1,7 @@
 #include "cinux/bit_ops/bitmask.hpp"
 #include "cinux/ptr.hpp"
+#include "kernel/arch/isr.hpp"
+#include "kernel/arch/isr/diagnostics.hpp"
 #include "kernel/arch/x86_64/context.hpp"
 #include "kernel/arch/x86_64/ex_table.hpp"
 #include "kernel/arch/x86_64/isr.hpp"

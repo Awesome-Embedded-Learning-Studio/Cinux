@@ -10,6 +10,7 @@ function(add_cinux_boot_binary target mode script)
         ${CMAKE_SOURCE_DIR}/base/include
         ${CMAKE_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR})
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${script}")
     target_link_options(${target} PRIVATE
         -m${link_mode}
         -no-pie

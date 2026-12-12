@@ -8,7 +8,6 @@
 
 INPUT            = kernel \
                    base \
-                   boot \
                    user \
                    site/api-gen/generated/groups.dox
 FILE_PATTERNS    = *.hpp \

@@ -17,10 +17,11 @@
  * @copyright Copyright (c) 2026
  */
 
-#ifndef CINUX_ARCH_CONSOLE_WORLD_HPP_
-#define CINUX_ARCH_CONSOLE_WORLD_HPP_
+#pragma once
 
-#include "kernel/fs/devfs/devfs.hpp"
+namespace cinux::fs {
+class DevFs;
+}  // namespace cinux::fs
 
 namespace cinux::arch {
 
@@ -31,5 +32,3 @@ namespace cinux::arch {
 void SeatConsoleWorld(fs::DevFs& devices);
 
 }  // namespace cinux::arch
-
-#endif  // CINUX_ARCH_CONSOLE_WORLD_HPP_

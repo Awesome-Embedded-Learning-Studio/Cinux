@@ -15,7 +15,7 @@
             "partition": {
                 "index": 0,
                 "type_hex": "83",
-                "start_lba": 2048,
+                "start_lba": "volume",
                 "size": "fill"
             }
         },
@@ -35,7 +35,7 @@
         {
             "kind": "payload",
             "name": "volume",
-            "at_lba": 2048,
+            "align_lba": 2048,
             "source": "volume"
         }
     ]

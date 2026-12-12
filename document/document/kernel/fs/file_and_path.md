@@ -41,7 +41,7 @@
     }
 ```
 
-咱们把这段的字段一个个认过去，它们住在 `kernel/fs/open_file.hpp`：`ops` 与 `backend` 是后端擦除后的门面与实例，`node` 记的是这次打开走的节点句柄，`offset` 既是普通文件的读写字节数，也是目录的表项序号，`status_flags` 存的是打开标志里的状态半边（读写、追加、非阻塞这几位），fcntl 的 F_GETFL 答的就是它，F_SETFL 重新武装的也只有它，访问模式的几位从来不动（`kernel/syscall/sys_fcntl.cpp` 里拿掩码扣掉了）。计数的底细咱们在 [内核库](../lib.md) 讲过，`Shared` 每拷一次就多出一个持有的人，最后一个放手的负责回收。析构做了两件事，头一件是叫 `on_last_close` 那个最终关闭的观察者，另一件才是把出生就带着的节点引用还给后端，文件锁的收尾就挂在这个钩子上，锁的清理发生在节点引用交还之前，咱们到锁的小节再看。
+咱们把这段的字段一个个认过去，它们住在 `kernel/fs/open_file.hpp`：`ops` 与 `backend` 是后端擦除后的门面与实例，`node` 记的是这次打开走的节点句柄，`offset` 既是普通文件的读写字节数，也是目录的表项序号，`status_flags` 存的是打开标志里的状态半边（读写、追加、非阻塞这几位），fcntl 的 F_GETFL 答的就是它，F_SETFL 重新武装的也只有它，访问模式的几位从来不动（`kernel/syscall/fs/fd/sys_fcntl.cpp` 里拿掩码扣掉了）。计数的底细咱们在 [内核库](../lib.md) 讲过，`Shared` 每拷一次就多出一个持有的人，最后一个放手的负责回收。析构做了两件事，头一件是叫 `on_last_close` 那个最终关闭的观察者，另一件才是把出生就带着的节点引用还给后端，文件锁的收尾就挂在这个钩子上，锁的清理发生在节点引用交还之前，咱们到锁的小节再看。
 
 ## FileTable：一张任务一张表
 
@@ -57,7 +57,7 @@
 
 ## 描述符的领号与落座
 
-落座的入口咱们数出来有四个，入口的语义各不相同，咱们一个一个摆清楚。`adopt` 把别的表已有的打开描述坐到本表最低的空号上，dup 走的就是它（`kernel/syscall/sys_pipe.cpp` 里的 `HandleDup` 拿 `shared` 加 `adopt`，表满的时候交出去的是 `-EMFILE`）。`adopt_from` 把落座的下限交给调用者，从 floor 起找最低的空号，顺手把新座位带不带 close-on-exec 的事也定了，fcntl 的 F_DUPFD 与 F_DUPFD_CLOEXEC 用它，`alloc` 的尾巴也用它。`adopt_at` 的脾气是指名要号，空着的号才坐得进去，落座的时候顺手把这个号上残留的 cloexec 位清掉，头注释说这就是 dup 形状的重新落座该有的样子。`duplicate_at` 干的是 dup2 的活，把目标号上原有的打开描述原子地换掉。
+落座的入口咱们数出来有四个，入口的语义各不相同，咱们一个一个摆清楚。`adopt` 把别的表已有的打开描述坐到本表最低的空号上，dup 走的就是它（`kernel/syscall/ipc/sys_pipe.cpp` 里的 `HandleDup` 拿 `shared` 加 `adopt`，表满的时候交出去的是 `-EMFILE`）。`adopt_from` 把落座的下限交给调用者，从 floor 起找最低的空号，顺手把新座位带不带 close-on-exec 的事也定了，fcntl 的 F_DUPFD 与 F_DUPFD_CLOEXEC 用它，`alloc` 的尾巴也用它。`adopt_at` 的脾气是指名要号，空着的号才坐得进去，落座的时候顺手把这个号上残留的 cloexec 位清掉，头注释说这就是 dup 形状的重新落座该有的样子。`duplicate_at` 干的是 dup2 的活，把目标号上原有的打开描述原子地换掉。
 
 ```cpp
 base::Result<unsigned long> FileTable::adopt_from(const base::Shared<OpenFile>& file,
@@ -132,7 +132,7 @@ base::Result<unsigned long> FileTable::duplicate_at(unsigned long source, unsign
 
 ## 路径解析：从用户字符串到后端节点
 
-一条路径要过的检查咱们分成三道来看。头一道检查在系统调用的门口，`kernel/syscall/sys_path.cpp` 的 `CopyUserPath` 把用户指针上的字节按页边界分段搬进来，扫到 NUL 的时候才算搬完，然后折叠的活交给 `FoldUserPath` 干，绝对路径的底座是 `/`，相对路径拿任务的工作目录当底座，底座记在 `FsContext` 的 `cwd` 里。
+一条路径要过的检查咱们分成三道来看。头一道检查在系统调用的门口，`kernel/syscall/fs/path/sys_path.cpp` 的 `CopyUserPath` 把用户指针上的字节按页边界分段搬进来，扫到 NUL 的时候才算搬完，然后折叠的活交给 `FoldUserPath` 干，绝对路径的底座是 `/`，相对路径拿任务的工作目录当底座，底座记在 `FsContext` 的 `cwd` 里。
 
 ```cpp
     bool walk(std::string_view view) {
@@ -160,9 +160,9 @@ base::Result<unsigned long> FileTable::duplicate_at(unsigned long source, unsign
 
 工作目录的载体咱们也认一下：`FsContext`（`kernel/fs/fs_context.hpp`）身上还带着 `root` 与 `umask`，注释的交代很诚实，今天被系统调用读的只有 `cwd`，另外两样是给 chroot 与 umask 预留的写字位。chdir 把折叠后的绝对路径写回 `cwd`，getcwd 读的也是它，fork 用 `CloneFsContext` 给孩子复制了独立的一份，CLONE_FS 的线程组共享同一份，一个线程 chdir 了之后，跟着挪的是全组的工作目录。
 
-openat 的锚定走法是另一条路，咱们也得认：路径以 `/` 开头或者 dirfd 是 `AT_FDCWD` 的时候照旧走折叠，真给了一个目录描述符的时候不再折字符串，`OpenPathAt`（`kernel/syscall/sys_open.cpp`）拿着锚定打开描述身上的节点叫后端的 `lookup_at`，FsOps 的注释说这样认的是节点身份，目录改了名、重建了都不漂移，后端答的是 `kNotSupported` 的时候，系统调用这一侧把它折成了 `-EOPNOTSUPP`，锚定的打开把自己的租约也递给了新打开，咱们到租约的小节再看。
+openat 的锚定走法是另一条路，咱们也得认：路径以 `/` 开头或者 dirfd 是 `AT_FDCWD` 的时候照旧走折叠，真给了一个目录描述符的时候不再折字符串，`OpenPathAt`（`kernel/syscall/fs/path/sys_open.cpp`）拿着锚定打开描述身上的节点叫后端的 `lookup_at`，FsOps 的注释说这样认的是节点身份，目录改了名、重建了都不漂移，后端答的是 `kNotSupported` 的时候，系统调用这一侧把它折成了 `-EOPNOTSUPP`，锚定的打开把自己的租约也递给了新打开，咱们到租约的小节再看。
 
-第二道关挑的是后端。`FileWorld::resolve` 把活转手交给了挂载表，拿回来的 `FsView` 装着四样东西（`kernel/fs/vfs.hpp`）：赢家的门面 `ops`、赢家的实例 `self`、挂载点之外的剩余路径 `rest`，还有可空的租约 `lifetime`。最长前缀怎么赢的归 [VFS 与内存盘](vfs_and_ramdisk.md) 那一页讲，咱们只认准一件事，从此往后后端的名字谁都不问，问句柄就够用了。
+第二道关挑的是后端。`kernel_vfs().resolve()` 直接查询挂载表，拿回来的 `FsView` 装着四样东西（`kernel/fs/vfs.hpp`）：赢家的门面 `ops`、赢家的实例 `self`、挂载点之外的剩余路径 `rest`，还有可空的租约 `lifetime`。最长前缀怎么赢的归 [VFS 与内存盘](vfs_and_ramdisk.md) 那一页讲，咱们只认准一件事，从此往后后端的名字谁都不问，问句柄就够用了。
 
 第三道关是后端在自己的命名树上爬。命名树的结构件在 `kernel/fs/dir_tree.hpp`，`DirNode` 的身份是一个 CRTP 基座，管的是结构性的一半：名字、类型、inode 号、兄弟与孩子的链，载荷的一半留给后端，ramfs 挂的是字节缓冲，ext2 挂的是磁盘引用，头注释定的分工是树从不过问载荷是什么。链上的动作咱们过一遍：孩子住在兄弟的链上，新来的坐最前面，`find` 的比较按名字逐个来，要求的是字节级相等、长度对上、结尾收 NUL，`adopt` 干的是收养，`disown` 的摘除不销毁孩子，`child_at` 发孩子用的是序号，读目录的序号语义跟它对得上。
 
@@ -214,9 +214,9 @@ template <typename Node>
 
 摘自 `kernel/fs/file_lock.cpp` 的这段是 `attempt` 的门口。冲突的判法咱们读出来就是一行谓词，“同一个节点、别的持有者、我要独占或者人家已经独占”，命中了就答 `kWouldBlock`。共享的读者们相安无事，独占的来了才清场。同一个打开再次申请的时候，旧的锁摘了下来、新的锁发了出去，SH 升 EX、EX 降 SH 都是一次调用的事，头注释的说法是升级降级原地完成。LOCK_UN 放掉的是这个打开的所有锁。
 
-头注释还划了一条线，`kFlockNb` 那个位到不了的就是这一层，睡着的等待是上一层的事：`kernel/syscall/sys_flock.cpp` 拿着 `attempt` 的 `kWouldBlock` 做循环，非阻塞的场合折成 `-EAGAIN`，要等的话就 `yield()` 让出去，半路来了待决信号就答 `-EINTR`。咱们在两个进程之间用 flock 掐一回架，一个进程把文件的锁占住了，另一个进程再来要独占的时候，卡住走的就是让出的循环。
+头注释还划了一条线，`kFlockNb` 那个位到不了的就是这一层，睡着的等待是上一层的事：`kernel/syscall/fs/fd/sys_flock.cpp` 拿着 `attempt` 的 `kWouldBlock` 做循环，非阻塞的场合折成 `-EAGAIN`，要等的话就 `yield()` 让出去，半路来了待决信号就答 `-EINTR`。咱们在两个进程之间用 flock 掐一回架，一个进程把文件的锁占住了，另一个进程再来要独占的时候，卡住走的就是让出的循环。
 
-锁的死路注释列全了两条，咱们对着数一遍：一条是显式的 LOCK_UN，另一条是持有它的打开描述关掉最后一个号，靠的是 `on_last_close` 那个钩子，`FileLocks` 用比较交换把自己串进了链里，之前装上的观察者保住了还会接着跑，就绪登记表那一类也在保住的行列里。就绪登记表是 ppoll、epoll 用来记哪个打开在等可读可写的登记机构，它的实现住在 `kernel/syscall/sys_epoll.cpp`，咱们这本书没给它开专页。注释也如实记下了今天的隐患，后来的观察者裸写下来的话就会盖掉整条链。这一片的用例住在 `test/unit/test_flock.cpp`，用例的跑法归 [内核测试基建](../test.md) 那一页讲。
+锁的死路注释列全了两条，咱们对着数一遍：一条是显式的 LOCK_UN，另一条是持有它的打开描述关掉最后一个号，靠的是 `on_last_close` 那个钩子，`FileLocks` 用比较交换把自己串进了链里，之前装上的观察者保住了还会接着跑，就绪登记表那一类也在保住的行列里。就绪登记表是 ppoll、epoll 用来记哪个打开在等可读可写的登记机构，它的实现住在 `kernel/syscall/ipc/sys_epoll.cpp`，咱们这本书没给它开专页。注释也如实记下了今天的隐患，后来的观察者裸写下来的话就会盖掉整条链。这一片的用例住在 `test/unit/test_flock.cpp`，用例的跑法归 [内核测试基建](../test.md) 那一页讲。
 
 租约是另一条收尾的线，咱们把它也算清楚。`kernel/fs/mount_lease.hpp` 的 `MountLease` 骑着引用计数，身上带的是两样东西，一样是后端的指针，另一样是销毁的函数，最后一份放手的时候就把后端删掉。它要在场的场合是运行时挂载的后端退休：挂载表里的座位摘掉了，可是打开描述、解析视图或者映射的手里还捏着它，直接删就是悬空的指针。
 
@@ -233,9 +233,9 @@ template <typename Node>
 - `kernel/fs/file_lock.hpp`、`kernel/fs/file_lock.cpp` — FileLocks 的 flock 登记、冲突判法与最终关闭链
 - `kernel/fs/mount_lease.hpp` — MountLease 后端租约
 - `kernel/fs/vfs.hpp` — FsView、FsOps 门面与挂载表接口（本页只取形状，机械归 VFS 页）
-- `kernel/syscall/sys_open.cpp`、`kernel/syscall/sys_openat.cpp` — open 与 openat 的折叠、锚定与落座
-- `kernel/syscall/sys_pipe.cpp`、`kernel/syscall/sys_fcntl.cpp`、`kernel/syscall/sys_flock.cpp` — pipe/dup/dup2 的落座、fcntl 的 dup 与标志半边、flock 的让出循环
-- `kernel/syscall/sys_path.cpp`、`kernel/syscall/sys_chdir.cpp`、`kernel/syscall/sys_getcwd.cpp` — 用户路径搬运与折叠、工作目录的读写
+- `kernel/syscall/fs/path/sys_open.cpp`、`kernel/syscall/fs/path/sys_openat.cpp` — open 与 openat 的折叠、锚定与落座
+- `kernel/syscall/ipc/sys_pipe.cpp`、`kernel/syscall/fs/fd/sys_fcntl.cpp`、`kernel/syscall/fs/fd/sys_flock.cpp` — pipe/dup/dup2 的落座、fcntl 的 dup 与标志半边、flock 的让出循环
+- `kernel/syscall/fs/path/sys_path.cpp`、`kernel/syscall/fs/path/sys_chdir.cpp`、`kernel/syscall/fs/path/sys_getcwd.cpp` — 用户路径搬运与折叠、工作目录的读写
 - `base/include/cinux/path.hpp`、`base/src/path.cpp` — PathCursor、NextComponent、FoldOntoPath
 - `kernel/proc/task.hpp`、`kernel/proc/fork.cpp`、`kernel/proc/clone.cpp` — 表与 FsContext 挂在任务身上、fork 复制、CLONE_FILES 与 CLONE_FS 共享
 - `test/unit/test_file_table.cpp`、`test/unit/test_flock.cpp`、`test/unit/test_fs_context.cpp` — 文件表、文件锁与文件上下文的 host 用例
