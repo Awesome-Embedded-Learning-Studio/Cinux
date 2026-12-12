@@ -7,11 +7,11 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ApiGroup, ApiSymbol, CoverageEntry } from '../model/symbol'
-import { anchorOf, githubLink, type ApiRepo } from './links'
-import { KIND_ORDER, KIND_TITLES, esc, formatParams, symbolSection, variablesTable } from './sections'
+import type { ApiSymbol } from '../model/symbol'
+import { anchorOf } from './links'
+import { KIND_ORDER, KIND_TITLES, attr, text, functionCard, symbolSection, variablesTable, type GroupContext } from './sections'
 
-export interface GuideFunction {
+interface GuideFunction {
   /** 中文一句话,替代源码里的英文 @brief 出现在卡片头部 */
   summary: string
   /** 用途分类,必须属于 guide.categories */
@@ -20,7 +20,7 @@ export interface GuideFunction {
   example?: string
 }
 
-export interface GroupGuide {
+interface GroupGuide {
   group: string
   /** 组内符号的公共命名空间,用于页头展示 */
   namespace?: string
@@ -34,7 +34,7 @@ export interface GroupGuide {
   components?: GuideComponent[]
 }
 
-export interface GuideComponent {
+interface GuideComponent {
   /** 小节锚点,写进 h2 的 {#id} */
   anchor: string
   /** 小节标题 */
@@ -111,7 +111,7 @@ function indexOf(guide: GroupGuide): GuideIndex {
   return index
 }
 
-/** 解析一个符号对应的导读条目:重名或重载时用参数表在签名里比对</summary> */
+/** 解析一个符号对应的导读条目:重名或重载时用参数表在签名里比对 */
 export function guideEntryOf(guide: GroupGuide | null, s: ApiSymbol): GuideFunction | undefined {
   const table = guide?.functions
   if (!table) return undefined
@@ -136,24 +136,10 @@ export function guideEntryOf(guide: GroupGuide | null, s: ApiSymbol): GuideFunct
   return direct
 }
 
-function attr(value: unknown): string {
-  return JSON.stringify(value).replace(/&/g, '&amp;').replace(/'/g, '&#39;')
-    .replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function text(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/\{/g, '&#123;').replace(/\}/g, '&#125;').replace(/\|/g, '\\|')
-}
-
-function fence(code: string): string {
-  return `\`\`\`cpp:no-line-numbers\n${code}\n\`\`\``
-}
-
 /** 公共命名空间:去掉每个符号最后一段名字后,取最长公共前缀。
  *  全局作用域的函数没有命名空间,让它参与求交会把结果压成空串,
  *  页头因此只剩一个空位,所以先排除没有命名空间的符号。 */
-export function commonNamespace(members: ApiSymbol[]): string {
+function commonNamespace(members: ApiSymbol[]): string {
   const splits = members
     .filter(m => m.qualifiedName.includes('::'))
     .map(m => m.qualifiedName.split('::').slice(0, -1))
@@ -176,18 +162,9 @@ function ownerOf(s: ApiSymbol, namespace: string): string {
   return owners.join('::')
 }
 
-type Neighbor = { title: string, name: string }
-
-export function richGroupPage(
-  group: ApiGroup,
-  members: ApiSymbol[],
-  symbols: ApiSymbol[],
-  coverage: CoverageEntry | undefined,
-  repo: ApiRepo,
-  neighbors?: { prev?: Neighbor, next?: Neighbor },
-): string {
+export function richGroupPage(context: GroupContext): string {
+  const { group, members, repo } = context
   const guide = loadGuide(group.name)
-  const byId = new Map(symbols.map(s => [s.id, s]))
   const functions = members.filter(m => m.kind === 'function')
   const others = members.filter(m => m.kind !== 'function')
   const namespace = guide?.namespace || commonNamespace(functions.length > 0 ? functions : members)
@@ -276,63 +253,13 @@ export function richGroupPage(
 
   for (const s of orderedFunctions) {
     const entry = entryOf(s)
-    const seen = new Set([s.id])
-    const callers = s.referencedBy.filter(r => {
-      if (seen.has(r.id)) return false
-      seen.add(r.id)
-      return true
-    }).map(r => {
-      const target = byId.get(r.id)
-      const targetGroup = target?.groups.find(g => g === group.name) || target?.groups[0]
-      return {
-        name: r.name,
-        href: target && targetGroup ? `/api/${targetGroup}/#${anchorOf(target)}` : '',
-      }
-    })
     const owner = ownerOf(s, namespace)
-    const meta = {
-      name: s.name,
-      anchor: anchorOf(s),
+    lines.push(...functionCard(s, context, {
       namespace,
-      qualifier: '',
-      since: s.since,
-      source: githubLink(s, repo),
-      sourceLabel: `${s.location.file}:${s.location.line}`,
+      heading: owner ? `${owner}::${s.name}` : s.name,
       summary: displaySummary(s),
-      callers,
-    }
-    const heading = owner ? `${owner}::${s.name}` : s.name
-
-    lines.push(`<ApiFunctionCard v-bind='${attr(meta)}'>`, '',
-      '<template #heading>', '',
-      `### ${text(heading)} {#${anchorOf(s)}}`, '', '</template>', '',
-      '<template #declaration>', '', fence(s.signature.replace(s.qualifiedName, s.name)), '', '</template>', '')
-
-    if (entry?.example) {
-      lines.push('<template #example>', '', fence(entry.example), '', '</template>', '')
-    }
-
-    // 卡片头部已经显示中文摘要,正文只放源码里的详情段,不重复一句话
-    if (s.details) lines.push(text(s.details), '')
-
-    if (s.params.length) {
-      lines.push('<template #parameters>', '', '| 参数 | 类型 | 说明 |', '| --- | --- | --- |')
-      for (const p of s.params) {
-        const dir = p.direction ? ` <span class="api-param-direction">${text(p.direction)}</span>` : ''
-        lines.push(`| \`${text(p.name)}\`${dir} | \`${text(p.type)}\` | ${text(p.description)} |`)
-      }
-      lines.push('', '</template>', '')
-    }
-    if (s.returns && !/^(none|无)$/i.test(s.returns)) {
-      lines.push('<template #returns>', '', text(s.returns), '', '</template>', '')
-    }
-    if (s.note && !/^(none|无)$/i.test(s.note)) {
-      lines.push('<template #notes>', '', `> ${text(s.note)}`, '', '</template>', '')
-    }
-    if (s.warning && !/^(none|无)$/i.test(s.warning)) {
-      lines.push('<template #warning>', '', text(s.warning), '', '</template>', '')
-    }
-    lines.push('</ApiFunctionCard>', '')
+      example: entry?.example,
+    }))
   }
 
   // 非函数符号保持紧凑表/小节,和原来的组页一致
@@ -352,11 +279,5 @@ export function richGroupPage(
     for (const s of rest) lines.push(symbolSection(s, repo))
   }
 
-  if (neighbors?.prev || neighbors?.next) {
-    lines.push('<nav class="api-module-nav" aria-label="相邻 API 模块">', '')
-    if (neighbors.prev) lines.push(`<a href="../${neighbors.prev.name}/"><span>← 上一模块</span><strong>${text(neighbors.prev.title)}</strong></a>`)
-    if (neighbors.next) lines.push(`<a href="../${neighbors.next.name}/"><span>下一模块 →</span><strong>${text(neighbors.next.title)}</strong></a>`)
-    lines.push('', '</nav>', '')
-  }
   return lines.join('\n')
 }

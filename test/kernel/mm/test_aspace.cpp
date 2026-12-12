@@ -5,7 +5,7 @@
 #include "framework_kernel.hpp"
 #include "kernel/arch/x86_64/gdt.hpp"
 #include "kernel/arch/instructions.hpp"
-#include "kernel/arch/msr.hpp"
+#include "kernel/arch/x86_64/msr.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/arch/page_entry.hpp"
 #include "kernel/arch/per_cpu.hpp"

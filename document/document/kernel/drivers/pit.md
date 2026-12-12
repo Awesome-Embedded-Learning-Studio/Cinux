@@ -102,6 +102,6 @@ since_boot_ns() 的读法咱们也要认一下，头文件的注释说底数取�
 - `kernel/arch/x86_64/platform/apic/local_apic.hpp`、`local_apic.cpp` — start_timer、timer_remaining、stop_timer、EOI
 - `kernel/arch/x86_64/smp.cpp`、`smp_config.hpp` — 校准的四行、ApMain 的周期起表、kTimerVector
 - `kernel/arch/x86_64/platform/hpet/hpet.hpp`、`hpet.cpp`、`hpet_layout.hpp` — 钟面定位、init 的核对与开关、纳秒折算
-- `kernel/syscall/sys_clock.cpp` — MonotonicNanoseconds 的两条分支
+- `kernel/time/clock.cpp` — MonotonicNanoseconds 的两条分支
 - `kernel/arch/x86_64/platform/ps2/controller_host.cpp` — host_delay 到 wait_microseconds 的接线
 - `test/kernel/time/test_tick.cpp`、`test_main.cpp` — 三拍到位、关闸无声两个用例与测试侧的接线

@@ -21,26 +21,6 @@
 
 namespace cinux::boot::load {
 
-/** @brief Sectors one extended-read window can carry (ferry window minus slack). */
-inline constexpr unsigned int kFerryWindowSectors = 127;
-
-/**
- * @brief         Sectors needed to carry the given byte count, capped.
- *
- * @param[in]     bytes   Byte count to cover, rounding up.
- * @param[in]     cap     Sector ceiling a single window allows.
- * @return        The sector count to request, never above cap.
- * @note          None
- * @warning       None
- * @throws        None
- * @since         0.1.0
- * @ingroup       boot_loader
- */
-inline unsigned int SectorsFor(unsigned long long bytes, unsigned int cap) {
-    auto const kNeeded = static_cast<unsigned int>((bytes + 511ULL) / 512ULL);
-    return kNeeded < cap ? kNeeded : cap;
-}
-
 /**
  * @brief         Bytes occupied by a whole number of sectors.
  *
@@ -52,7 +32,7 @@ inline unsigned int SectorsFor(unsigned long long bytes, unsigned int cap) {
  * @since         0.1.0
  * @ingroup       boot_loader
  */
-inline unsigned long SectorBytes(unsigned int sectors) {
+constexpr unsigned long SectorBytes(unsigned int sectors) {
     return static_cast<unsigned long>(sectors) * 512U;
 }
 

@@ -36,9 +36,9 @@
 #include "kernel/proc/signals.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/syscall/sys_ioctl.hpp"
-#include "kernel/syscall/sys_itimer.hpp"
-#include "kernel/syscall/sys_socket.hpp"
+#include "kernel/syscall/fs/fd/sys_ioctl.hpp"
+#include "kernel/syscall/time/sys_itimer.hpp"
+#include "kernel/syscall/ipc/sys_socket.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
 #include "test_assert.hpp"
@@ -50,7 +50,9 @@ Vfs& kernel_vfs() {
 }
 }  // namespace cinux::fs
 
-namespace cinux::syscall {
+#include "kernel/time/clock.hpp"
+
+namespace cinux::time {
 
 // NOLINTNEXTLINE(misc-use-internal-linkage) the link stub must stay external
 unsigned long long g_test_monotonic_ns      = 0;
@@ -67,7 +69,7 @@ unsigned long long RealtimeNanoseconds() {
     return 1'000'000'000ULL + g_test_monotonic_ns;
 }
 
-}  // namespace cinux::syscall
+}  // namespace cinux::time
 
 namespace cinux::proc {
 
@@ -740,7 +742,7 @@ void run_accept_flags_body() {
     frame.rsi                         = 0;
     frame.rdx                         = 0;
     // Bound the old implementation's erroneous wait, without real time passing.
-    syscall::g_test_monotonic_step_ns = 121'000'000'000ULL;
+    cinux::time::g_test_monotonic_step_ns = 121'000'000'000ULL;
     ASSERT_EQ(syscall::HandleAccept(frame), -syscall::kEagain);
     auto& task = *proc::Scheduler::self().current();
     task.files->get(static_cast<unsigned long>(kListener)).value()->status_flags = 0;
@@ -750,8 +752,8 @@ void run_accept_flags_body() {
     ASSERT_EQ(syscall::HandleAccept4(frame), -syscall::kEintr);
     frame.r10 = 1;
     ASSERT_EQ(syscall::HandleAccept4(frame), -syscall::kEinval);
-    syscall::g_test_monotonic_step_ns = 0;
-    syscall::g_test_monotonic_ns      = 0;
+    cinux::time::g_test_monotonic_step_ns = 0;
+    cinux::time::g_test_monotonic_ns      = 0;
     task.signals->reset();
 
     auto&                world = net::NetWorld::self();
@@ -809,7 +811,7 @@ void run_timer_body() {
     using namespace cinux;
     auto& scheduler              = proc::Scheduler::self();
     auto& task                   = *scheduler.current();
-    syscall::g_test_monotonic_ns = 5'000'000'000;
+    cinux::time::g_test_monotonic_ns = 5'000'000'000;
     auto frame                   = plain_frame();
     frame.rdi                    = 2;
     ASSERT_EQ(syscall::HandleAlarm(frame), 0);
@@ -830,7 +832,7 @@ void run_timer_body() {
     ASSERT_EQ(task.real_deadline_ns, 5'010'500'000ULL);
     TimerImage old{};
     frame.rsi                    = reinterpret_cast<Word>(&old);
-    syscall::g_test_monotonic_ns = 5'010'000'000;
+    cinux::time::g_test_monotonic_ns = 5'010'000'000;
     ASSERT_EQ(syscall::HandleGetitimer(frame), 0);
     ASSERT_EQ(old.interval.microseconds, 1000LL);
     ASSERT_EQ(old.value.microseconds, 500LL);
@@ -1155,8 +1157,8 @@ struct RouteNic {
 TEST("routing: public datagrams resolve the gateway and survive the first ARP exchange") {
     using namespace cinux;
     for (const uint32_t kDestination : {0x01010101U, 0x0a000263U}) {
-        syscall::g_test_monotonic_ns = 0;
-        syscall::g_test_monotonic_step_ns = 0;
+        cinux::time::g_test_monotonic_ns = 0;
+        cinux::time::g_test_monotonic_step_ns = 0;
         auto& world = net::NetWorld::self();
         world.init();
         RouteNic device;

@@ -48,6 +48,12 @@ void SeedKernelRandom();
 /// Turns on this machine's core memory protections.
 void EnableCoreProtections();
 
+/// Connect the periodic timer to the shared tick counter.
+void InitTick();
+
+/// Probe the optional high-resolution clock after firmware initialization.
+[[nodiscard]] bool InitFineClock();
+
 /// Installs the port's interrupt entry stubs.
 void InstallInterruptStubs();
 

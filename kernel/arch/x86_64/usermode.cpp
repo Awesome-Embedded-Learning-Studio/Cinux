@@ -5,7 +5,8 @@
 #include "kernel/arch/x86_64/gdt.hpp"
 #include "kernel/arch/x86_64/instructions.hpp"
 #include "kernel/arch/x86_64/msr.hpp"
-#include "kernel/syscall/syscall.hpp"
+
+extern "C" void SyscallEntry();  // LSTAR target in syscall.S
 
 namespace cinux::arch::usermode {
 

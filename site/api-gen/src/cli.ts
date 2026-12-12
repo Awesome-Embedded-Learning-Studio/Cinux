@@ -5,6 +5,7 @@
 //   --out  产物目录,默认 site/api-gen/dist
 
 import { resolve } from 'node:path'
+import projectConfig from '../../../project.config'
 import { runPipeline } from './index'
 import { emitBundle } from './emit/json'
 import { emitPages } from './emit/pages'
@@ -24,11 +25,7 @@ const files = emitBundle(bundle, outDir)
 // 页面骨架:生成到 document/api/,由 VitePress 的 api 卷消费
 emitPages(bundle, {
   outDir: resolve(projectRoot, 'document/api'),
-  repo: {
-    owner: 'Awesome-Embedded-Learning-Studio',
-    repo: 'Cinux',
-    branch: 'main',
-  },
+  repo: projectConfig.github,
 })
 
 console.log(`api-gen: ${bundle.meta.symbolCount} 个符号、${bundle.meta.groupCount} 个组 → ${files.join(', ')} (${((Date.now() - t0) / 1000).toFixed(1)}s)`)

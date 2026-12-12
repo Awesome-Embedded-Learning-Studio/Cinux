@@ -87,7 +87,7 @@ def main():
         # defconfig builds; the source tree stays for reference. The
         # cross-built fbdev desk joins the volume the same way the x86
         # lane's vesper rides the development volume.
-        desk = repo / 'build/armv7-vesper/desk'
+        desk = build / 'armv7-vesper/desk'
         if desk.exists():
             (root / 'bin').mkdir(parents=True, exist_ok=True)
             shutil.copy2(desk, root / 'bin' / 'vesper')

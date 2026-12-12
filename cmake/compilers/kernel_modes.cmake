@@ -16,3 +16,8 @@ target_compile_options(cinux_kernel_flags INTERFACE
     -fno-omit-frame-pointer
     -ftree-vectorize
 )
+
+if(CINUX_UBSAN)
+    target_compile_options(cinux_kernel_flags INTERFACE
+        -fsanitize=undefined -fsanitize-undefined-trap-on-error)
+endif()

@@ -157,7 +157,7 @@ Main 接手后的头一件事是把内置的 kallsyms（内核符号表）装好
 - `kernel/arch/x86_64/boot/lm/lm.cpp`、`kernel/arch/x86_64/boot/lm/lm.ld` — LmEntry 世界开关与 0xB000 链接断言
 - `kernel/arch/x86_64/boot/load/loader.hpp`、`kernel/arch/x86_64/boot/load/loader.cpp` — 头部读取与搬运的窗口循环
 - `kernel/arch/x86_64/boot/load/ferry.cpp`、`kernel/arch/x86_64/boot/load/ferry32.cpp` — 借道保护模式的搬运往返
-- `kernel/arch/x86_64/boot/early/console.hpp`、`kernel/arch/x86_64/boot/early/print.hpp` — 引导世界的 COM1 控制台与格式化打印
+- `kernel/arch/x86_64/boot/early/console.hpp`、`kernel/boot/print.hpp` — 引导世界的 COM1 控制台与格式化打印
 - `kernel/boot/image_header.hpp` — 镜像头、验收清单与 LoadStatus
 - `kernel/boot/boot_info.hpp` — BootInfo 交接记录
 - `kernel/arch/x86_64/kernel.ld`、`kernel/arch/x86_64/image_header_data.cpp` — 内核链接基址与镜像头的生成

@@ -39,14 +39,6 @@ inline void RefreshRoot() {
 }
 
 /// Drops one page's translation.
-/// Drops every translation; used after a table-wide change such as a fork.
-inline void InvalidateAll() {
-    asm volatile("dsb sy" ::: "memory");
-    asm volatile("mcr p15, 0, %0, c8, c7, 0" : : "r"(0) : "memory");
-    asm volatile("dsb sy" ::: "memory");
-    asm volatile("isb" ::: "memory");
-}
-
 inline void InvalidatePage(unsigned long virtual_address) {
     asm volatile("dsb sy" ::: "memory");
     asm volatile("mcr p15, 0, %0, c8, c7, 1" : : "r"(virtual_address) : "memory");  // TLBIMVA

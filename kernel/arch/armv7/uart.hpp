@@ -23,33 +23,10 @@
 
 namespace cinux::armv7 {
 
-/// UART1's MMIO base on the i.MX6ULL.
-inline constexpr std::uintptr_t kUart1Base = 0x02020000U;
-
 /// UART1's line at the GIC: SPI 26, so GIC id 58. The device tree names
 /// the raw SPI number; the GIC counts sixteen software interrupts and
 /// sixteen per-processor ones ahead of the shared bank.
 inline constexpr std::uint32_t kUart1InterruptId = 58;
-
-namespace uart_reg {
-inline constexpr std::uint32_t kUrxd = 0x00;
-inline constexpr std::uint32_t kUtxd = 0x40;
-inline constexpr std::uint32_t kUcr1 = 0x80;
-inline constexpr std::uint32_t kUcr2 = 0x84;
-inline constexpr std::uint32_t kUcr3 = 0x88;
-inline constexpr std::uint32_t kUcr4 = 0x8C;
-inline constexpr std::uint32_t kUfcr = 0x90;
-inline constexpr std::uint32_t kUsr2 = 0x98;
-inline constexpr std::uint32_t kUts1 = 0xB4;
-/// USR2 bit 0: a byte is waiting in URXD.
-inline constexpr std::uint32_t kUsr2Rdr = 1U << 0U;
-/// UTS1 bit 5: the receive FIFO is empty.
-inline constexpr std::uint32_t kUts1RxEmpty = 1U << 5U;
-/// UTS1 bit 6: the whole transmit path, FIFO and shifter, is empty.
-inline constexpr std::uint32_t kUts1TxEmpty = 1U << 6U;
-inline constexpr std::uint32_t kUbir = 0xA4;
-inline constexpr std::uint32_t kUbmr = 0xA8;
-}  // namespace uart_reg
 
 /// Programs UART1 for 115200 8N1 with the transmitter and receiver on.
 void UartInit();

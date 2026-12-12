@@ -7,8 +7,7 @@
  * ports, one seated device handle, control transfers, one armed
  * interrupt-in completion. Slots, rings, contexts, doorbells and
  * completion-code dialects stay inside the controller implementation
- * that seals this face — xHCI today, chipidea when the armv7 lane
- * grows its host.
+ * that seals this face (xHCI or chipidea EHCI).
  *
  * @author  Charliechen114514
  * @date    2026-11-14
@@ -21,6 +20,8 @@
 #pragma once
 
 #include <stdint.h>
+
+#include <span>
 
 namespace cinux::driver::usb {
 
@@ -93,8 +94,7 @@ public:
      * @param[in]     owner            The done's first word.
      */
     virtual void arm_interrupt_in(void* seat, uint64_t buffer_physical, unsigned long length,
-                                  void (*done)(void* owner, const TransferDone&),
-                                  void* owner) = 0;
+                                  void (*done)(void* owner, const TransferDone&), void* owner) = 0;
 
     /// Returns the seat and frees the controller's per-device pages.
     virtual void detach(void* seat) = 0;
@@ -112,41 +112,10 @@ protected:
     ~HostDriver() = default;
 };
 
-/// The most recently initialized host, retained for bring-up probes.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-inline HostDriver* g_primary_host = nullptr;
+/** @brief Enumerate registered controllers. @return Read-only slots in bring-up order. */
+[[nodiscard]] std::span<HostDriver* const> Hosts();
 
-/// Controllers registered this boot, in bring-up order.
-inline HostDriver* g_hosts[4] = {};  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
-/**
- * @brief Returns the registered controllers in bring-up order.
- * @return Host pointers; unused entries are null.
- */
-[[nodiscard]] inline auto& Hosts() {
-    return g_hosts;
-}
-
-/// The host this boot seated, null before any controller came up.
-[[nodiscard]] inline HostDriver* PrimaryHost() {
-    return g_primary_host;
-}
-
-/**
- * @brief Registers a controller and retains it as the primary host.
- * @param[in] host Controller that just completed initialization.
- */
-inline void SeatPrimaryHost(HostDriver* host) {
-    g_primary_host = host;
-    for (HostDriver*& seated : g_hosts) {
-        if (seated == host) {
-            return;
-        }
-        if (seated == nullptr) {
-            seated = host;
-            return;
-        }
-    }
-}
+/** @brief Register a controller once. @param[in] host A boot-lifetime controller. */
+void RegisterHost(HostDriver& host);
 
 }  // namespace cinux::driver::usb

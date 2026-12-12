@@ -10,7 +10,7 @@
  * @copyright Copyright (c) 2026
  */
 
-#include "kernel/arch/armv7/platform/serial.hpp"
+#include "kernel/drivers/serial/serial.hpp"
 #include "kernel/drivers/tty/console_tty.hpp"
 #include "kernel/drivers/usb/usb_keyboard.hpp"
 #include "kernel/arch/armv7/uart_input.hpp"
@@ -218,7 +218,7 @@ void PollSerialKeyboard() {
     // never sees its newline.
     for (unsigned long budget = 0; budget < 32; ++budget) {
         char character = 0;
-        if (!cinux::platform::SerialTryGetChar(&character) &&
+        if (!cinux::driver::SerialTryGetChar(&character) &&
             !cinux::driver::UsbKeyboard::self().take(&character)) {
             return;
         }

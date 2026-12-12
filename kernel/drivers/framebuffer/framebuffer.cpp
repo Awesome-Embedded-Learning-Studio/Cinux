@@ -10,6 +10,19 @@ namespace cinux::driver {
 
 namespace {
 
+/// The one color this console grammar speaks: paint or erase.
+struct Paint {
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
+};
+
+/// White on the common XRGB layout.
+constexpr Paint kInk{.red = 0xFF, .green = 0xFF, .blue = 0xFF};
+
+/// The backdrop every glyph hole gets.
+constexpr Paint kPaper{.red = 0x00, .green = 0x00, .blue = 0x00};
+
 /// Compose one 32-bit pixel from a channel layout and a paint,
 /// truncating each channel to its mask width.
 constexpr uint32_t compose_pixel(const cinux::boot::FramebufferInfo& layout, Paint paint) {

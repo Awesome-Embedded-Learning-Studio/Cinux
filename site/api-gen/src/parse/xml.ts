@@ -2,14 +2,6 @@
 
 import { XMLParser } from 'fast-xml-parser'
 
-export interface ParseOptions {
-  /** doxygen XML 里 para 等元素的文本节点属性名 */
-  textNodeName: string
-  ignoreAttributes: false
-  parseTagValue: boolean
-  trimValues: boolean
-}
-
 export function createXmlParser(): XMLParser {
   return new XMLParser({
     // doxygen 的属性(refid/kind/direction/file/line…)全都要

@@ -100,7 +100,7 @@ struct Arg {
 
 写入的纪律咱们单独念一遍，判断式是 `pos + 1 < capacity` 的形状，写的位置永远给结尾的 NUL 留了一个位，装不下的时候是静默截断，缓冲区的指针若是空的，整个调用就等于什么都没有发生。另一个细节把两头连在了一起，`FormatToBuf` 答的是 void，长度是它不报的，所以 `memory.hpp` 里备了一个带上限的 `StrLength`，注释说它的日常调用者就是拿它来量格式化写进去的字数的。
 
-内核自己的打印糖住在 `kernel/boot/print.hpp`，咱们把它的两件事认完。`Print` 与 `Println` 的本体是模板，`Argify` 的三个重载（无符号长整、字符串、指针）在编译期把参数包成 `Arg` 数组，注释把这一点说清楚了，模板不进 C 变长的槽位，所以 `-m16` 的世界照用不误。缓冲是栈上一个 192 字节的定长数组（常量 `kPrintBufferSize`），发出去的活归 `console::PutString`。
+内核自己的打印糖住在 `kernel/boot/print.hpp`，咱们把它的两件事认完。`Print` 与 `Println` 的本体是模板，`Argify` 的三个重载（无符号长整、字符串、指针）在编译期把参数包成 `Arg` 数组，注释把这一点说清楚了，模板不进 C 变长的槽位，所以 `-m16` 的世界照用不误。缓冲是栈上一个 192 字节的定长数组（在 `kernel/boot/print.cpp` 里），发出去的活归 `console::PutString`。
 
 打印链的最后一程在 `kernel/console/console.cpp`，咱们跟着它走到设备的那一头，`PutString` 的手里是中断守卫加一把 `SpinMutex`，一个字符一个字符地走，串口有它的一份，VGA 的文本台也有它的一份。这一把锁是 base 的 `SpinMutex` 在内核里的消费样例，互斥是它管的，中断的开关归旁边那个守卫管，头文件的注释把分工写明了，中断政策留给的是调用者。库本身没有可讲的初始化函数。`kernel.cpp` 的 Main 在 `RunInitSequence` 返回之后才开始打日志，初始化序列的头一步就是串口，文本台的初始化排的是 console 那一步，日志出来的时候，两条路都已经是活的。
 
@@ -147,22 +147,18 @@ struct Arg {
 ## host 测试怎么直接链它们
 
 ```cmake
-# test/CMakeLists.txt
-function(add_cinux_test name)
-    add_executable(test_${name}
-        unit/test_${name}.cpp
-        ${ARGN}
-        framework/framework.cpp
-        framework/assert_host.cpp
-        framework/per_cpu_host.cpp
-        framework/irq_guard_host.cpp)
+# cmake/test/host.cmake
+function(add_host_test name directory labels)
+    add_executable(test_${name} ${directory}/test_${name}.cpp ${ARGN})
     target_include_directories(test_${name} PRIVATE ${TEST_INCLUDE_DIRS})
-    target_link_libraries(test_${name} PRIVATE cinux_base cinux_warnings)
+    target_link_libraries(test_${name} PRIVATE host_framework cinux_base cinux_warnings cinux_generated_headers)
     add_test(NAME ${name} COMMAND test_${name})
+    set_tests_properties(${name} PROPERTIES LABELS "${labels}")
+    set(ALL_HOST_TESTS ${ALL_HOST_TESTS} test_${name} PARENT_SCOPE)
 endfunction()
 ```
 
-骨架摆在这里了，咱们把它念开。排在头里的源文件是 `unit/test_${name}.cpp`，`${ARGN}` 的位置留给内核源文件，框架的四个文件每一场都到，断言钩子的 host 定义就藏在 `assert_host.cpp` 里，它跟内核的 `kernel/lib/assert.cpp` 是一对孪生，世界换装换的就是这个文件。头文件的搜索路径一共是三条，走的是测试框架、base 的 include 与仓库根，链接的是 base 的静态库，格式化、解析与路径的编译单元都在里面。
+咱们在 `test/CMakeLists.txt` 里登记测试，`add_cinux_test` 和 `add_cinux_arch_test` 分别选取单元测试与架构测试的目录，再交给 `add_host_test`。各场复用 `host_framework` 的目标文件，断言用的是 `assert_host.cpp` 里的定义。`${ARGN}` 还可以传入被测源码和共用的目标文件。
 
 纯 base 的件在 host 上连一行内核源文件都不用给，（`format`、`bitmap`、`bits`、`checksum`、`result`、`path`、`text`、`random`、`time`、`directed_graph`、`static_stack`、`slot_table`、`ref_count`、`self_list`、`shared`、`guard`）这样的测试全是头文件的直链，内联的件由编译器实例化出来，断言钩子换成 host 的，跑的就是普通进程。内核的源文件想进 host 也是可以的，咱们在名单里挂上路径就是了，`pmm`、`heap`、`lockdep`、`scheduler`、`sync`、`vfs` 这些测试都这么干，能成的前提是那些 .cpp 只碰 base 与测试框架而不碰寄存器。真要压并发的测试，链的是 `Threads`，引用计数与调度器的争用就是在真线程底下跑的。
 
@@ -187,6 +183,6 @@ endfunction()
 - `base/include/cinux/singleton.hpp`、`scoped_guard.hpp`、`spin_mutex.hpp`、`math.hpp` — 单件、守卫、锁与算术
 - `base/include/cinux/addr.hpp`、`ptr.hpp`、`literal_types.hpp`、`byte_order.hpp`、`checksum.hpp`、`random.hpp`、`time.hpp`、`parse.hpp`、`path.hpp`、`result.hpp` — 地址、字节、时间与结果
 - `base/include/cinux/async.hpp`、`region/memory_region.hpp` — 回调板子与区间描述
-- `test/CMakeLists.txt` — add_cinux_test 的骨架与各测试的源文件名单
+- `cmake/test/host.cmake`、`test/CMakeLists.txt` — 测试注册函数与各测试的源文件名单
 - `test/framework/assert_host.cpp` — 断言钩子的 host 定义
 - `test/unit/base/test_format.cpp`、`test_bitmap.cpp` 等 — 纯 base 直链的样例

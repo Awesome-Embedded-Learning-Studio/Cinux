@@ -18,10 +18,3 @@
 #pragma once
 
 #include "cinux/port/space_layout.hpp"
-
-namespace cinux::arch::space {
-
-/// The port this build targets; named here so downstream code can report it.
-inline constexpr const char* kPortName = "x86_64";
-
-}  // namespace cinux::arch::space

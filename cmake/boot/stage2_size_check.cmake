@@ -1,3 +1,8 @@
+file(READ "${LAYOUT_HEADER}" layout_src)
+if(NOT layout_src MATCHES "kStage2Spot[^}]*[.]sectors[ \t]*=[ \t]*([0-9]+)")
+    message(FATAL_ERROR "Cannot read stage2 sector limit from ${LAYOUT_HEADER}")
+endif()
+set(MAX_SECTORS "${CMAKE_MATCH_1}")
 file(SIZE "${SIZE_FILE}" bytes)
 math(EXPR sectors "(${bytes} + 511) / 512")
 if(sectors GREATER MAX_SECTORS)

@@ -11,7 +11,7 @@
 #include "kernel/arch/page.hpp"
 #include "kernel/arch/smp_control.hpp"
 #include "kernel/drivers/device/device.hpp"
-#include "kernel/fs/file_world.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/procfs/procfs.hpp"
 #include "kernel/fs/vfs.hpp"
@@ -20,12 +20,29 @@
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/proc/task_snapshot.hpp"
-#include "kernel/syscall/sys_clock.hpp"
-#include "kernel/syscall/syscall_internal.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace cinux::fs {
 
 namespace {
+
+bool nth_cpu_from_identity(void* /*context*/, unsigned long ordinal, ProcCpuFacts& into) {
+    if (ordinal >= arch::OnlineCpuCount()) {
+        return false;
+    }
+    const arch::CpuIdentity kIdentity = arch::ReadCpuIdentity(ordinal);
+    into            = ProcCpuFacts{};
+    into.processor  = ordinal;
+    into.apic_id    = kIdentity.hardware_id;
+    into.family     = kIdentity.family;
+    into.model      = kIdentity.model;
+    into.stepping   = kIdentity.stepping;
+    base::CopyBytes(into.vendor_id, kIdentity.vendor, sizeof(into.vendor_id));
+    base::CopyBytes(into.model_name, kIdentity.model_name, sizeof(into.model_name));
+    base::CopyBytes(into.flags, kIdentity.flags, sizeof(into.flags));
+    return true;
+}
+
 
 /// One device class's name, the seam's shared spelling.
 const char* class_name_of(driver::DeviceClass klass) {
@@ -53,7 +70,7 @@ bool source_snapshot(void* /*context*/, unsigned long tgid, proc::TaskSnapshot& 
 }
 
 unsigned long source_exe_path(void* /*context*/, char* out, unsigned long cap) {
-    const proc::Task* const kSelf = cinux::syscall::CurrentTask();
+    const proc::Task* const kSelf = proc::Scheduler::self().current();
     unsigned long           used  = 0;
     while (used + 1 < cap && kSelf->exe[used] != '\0') {
         out[used] = kSelf->exe[used];
@@ -70,7 +87,7 @@ bool resolve_exe(FsView& view, FsNode& node) {
     if (source_exe_path(nullptr, path, sizeof(path)) == 0) {
         return false;
     }
-    const base::Result<FsView> kView = FileWorld::self().resolve(path);
+    const base::Result<FsView> kView = kernel_vfs().resolve(path);
     if (!kView.ok()) {
         return false;
     }
@@ -140,9 +157,9 @@ void WireKernelProcSource(ProcFs& procfs) {
     const ProcSource kSource{
         .mounts =
             [](auto*, char* out, unsigned long capacity) {
-                return FileWorld::self().mounts_text(out, capacity);
+                return kernel_vfs().mounts_text(out, capacity);
             },
-        .uptime_ns         = [](auto*) { return syscall::MonotonicNanoseconds(); },
+        .uptime_ns         = [](auto*) { return time::MonotonicNanoseconds(); },
         .nth_tgid          = source_nth_tgid,
         .snapshot          = source_snapshot,
         .exe_path          = source_exe_path,
@@ -152,7 +169,7 @@ void WireKernelProcSource(ProcFs& procfs) {
         .memory_page_bytes = arch::page::kSize,
         .nth_device        = source_nth_device,
         .nth_net_iface     = source_nth_net_iface,
-        .nth_cpu           = NthCpuFromIdentity,
+        .nth_cpu           = nth_cpu_from_identity,
         .context           = nullptr,
     };
     procfs.set_source(kSource);

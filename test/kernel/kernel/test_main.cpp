@@ -23,7 +23,7 @@
 #    include "kernel/arch/cpuid.hpp"
 #    include "kernel/arch/x86_64/ex_table.hpp"
 #    include "kernel/arch/instructions.hpp"
-#    include "kernel/arch/msr.hpp"
+#    include "kernel/arch/x86_64/msr.hpp"
 #    include "kernel/drivers/serial/serial.hpp"
 #    include "kernel/mm/heap_runtime.hpp"
 #    include "kernel/mm/pmm.hpp"

@@ -21,7 +21,6 @@
 
 #pragma once
 
-#include "cinux/memory.hpp"
 #include "cinux/ref_count.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/fs/fs_config.hpp"
@@ -56,15 +55,6 @@ struct FsContext : cinux::base::RefCount<> {
  * @since         0.9.0
  * @ingroup       kernel_fs
  */
-[[nodiscard]] inline cinux::base::Shared<FsContext> CloneFsContext(const FsContext& source) {
-    cinux::base::Shared<FsContext> copy = cinux::base::MakeShared<FsContext>();
-    if (!copy.holds()) {
-        return copy;
-    }
-    cinux::base::CopyBytes(copy->cwd, source.cwd, kFsPathMax);
-    cinux::base::CopyBytes(copy->root, source.root, kFsPathMax);
-    copy->umask = __atomic_load_n(&source.umask, __ATOMIC_RELAXED);
-    return copy;
-}
+[[nodiscard]] cinux::base::Shared<FsContext> CloneFsContext(const FsContext& source);
 
 }  // namespace cinux::fs

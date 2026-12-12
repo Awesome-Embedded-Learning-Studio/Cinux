@@ -15,92 +15,47 @@
 
 namespace cinux::base::format::detail {
 
-TextView FormatRadix(uint64_t value, unsigned base, bool uppercase, CharBuffer out) {
-    if (out.capacity < 1) {
-        return {};
-    }
+namespace {
 
-    const char* const kDigits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
-
-    char reversed[24];
-    int  reversed_length = 0;
-
-    do {
-        reversed[reversed_length] = kDigits[value % base];
-        ++reversed_length;
-        value /= base;
-    } while (value > 0 && reversed_length < 24);
-
-    int written = 0;
-    while (reversed_length > 0 && written < out.capacity - 1) {
-        --reversed_length;
-        out.data[written] = reversed[reversed_length];
-        ++written;
-    }
-    out.data[written] = '\0';
-    return {.data = out.data, .length = written};
-}
-
-TextView FormatDecimal(int64_t value, CharBuffer out) {
-    if (out.capacity < 1) {
-        return {};
-    }
-
-    if (value == INT64_MIN) {
-        const char* const kMinText = "-9223372036854775808";
-        int               written  = 0;
-        while (kMinText[written] != '\0' && written < out.capacity - 1) {
-            out.data[written] = kMinText[written];
-            ++written;
-        }
-        out.data[written] = '\0';
-        return {.data = out.data, .length = written};
-    }
-
-    const bool     kNegative = value < 0;
-    const uint64_t kMagnitude =
-        kNegative ? static_cast<uint64_t>(-value) : static_cast<uint64_t>(value);
-
-    const int kDigitsWritten = FormatRadix(kMagnitude, 10, false, out).length;
-    if (!kNegative || kDigitsWritten + 1 >= out.capacity) {
-        return {.data = out.data, .length = kDigitsWritten};
-    }
-
-    for (int i = kDigitsWritten; i > 0; --i) {
-        out.data[i] = out.data[i - 1];
-    }
-    out.data[0]                  = '-';
-    out.data[kDigitsWritten + 1] = '\0';
-    return {.data = out.data, .length = kDigitsWritten + 1};
-}
-
-unsigned RadixFor(char spec) {
-    switch (spec) {
+unsigned radix_for(char conversion) {
+    switch (conversion) {
     case 'o':
         return 8U;
     case 'x':
     case 'X':
+    case 'p':
         return 16U;
     default:
         return 10U;
     }
 }
 
-TextView FormatPointerPrefixed(uintptr_t value, CharBuffer out) {
-    const int kBodyLength = FormatRadix(value, 16, false, out).length;
-    if (kBodyLength + 2 >= out.capacity) {
-        return {.data = out.data, .length = kBodyLength};
+}  // namespace
+
+TextView FormatNumber(uint64_t value, char conversion, NumberBuffer& buffer) {
+    const unsigned    kRadix  = radix_for(conversion);
+    const char* const kDigits = conversion == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    // The signed source arrived as raw bits. Unsigned subtraction works
+    // even for INT64_MIN, whose magnitude does not fit in int64_t.
+    const bool kNegative = conversion == 'd' && value > INT64_MAX;
+    if (kNegative) {
+        value = uint64_t{0} - value;
     }
 
-    for (int i = kBodyLength; i > 0; --i) {
-        out.data[i + 1] = out.data[i - 1];
-    }
-    out.data[0] = '0';
-    out.data[1] = 'x';
+    int start = sizeof(buffer.digits);
+    do {
+        buffer.digits[--start] = kDigits[value % kRadix];
+        value /= kRadix;
+    } while (value != 0);
 
-    const int kTotalLength = kBodyLength + 2;
-    out.data[kTotalLength] = '\0';
-    return {.data = out.data, .length = kTotalLength};
+    if (kNegative) {
+        buffer.digits[--start] = '-';
+    } else if (conversion == 'p') {
+        buffer.digits[--start] = 'x';
+        buffer.digits[--start] = '0';
+    }
+    return {.data = buffer.digits + start,
+            .length = static_cast<int>(sizeof(buffer.digits)) - start};
 }
 
 }  // namespace cinux::base::format::detail

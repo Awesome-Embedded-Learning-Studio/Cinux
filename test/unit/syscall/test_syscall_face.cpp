@@ -6,6 +6,7 @@
 #include <limits>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 
 #include "cinux/bit_ops/bitmask.hpp"
 #include "cinux/memory.hpp"
@@ -21,32 +22,36 @@
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
+#include "kernel/syscall/fs/fd/sys_close.hpp"
+#include "kernel/syscall/fs/fd/sys_fcntl.hpp"
+#include "kernel/syscall/fs/path/sys_getdents.hpp"
+#include "kernel/syscall/fs/path/sys_open.hpp"
+#include "kernel/syscall/fs/path/sys_openat.hpp"
+#include "kernel/syscall/fs/path/sys_utimensat.hpp"
+#include "kernel/syscall/fs/stat/sys_stat.hpp"
+#include "kernel/syscall/io/sys_positioned.hpp"
+#include "kernel/syscall/io/sys_pread.hpp"
+#include "kernel/syscall/io/sys_read.hpp"
+#include "kernel/syscall/io/sys_sendfile.hpp"
+#include "kernel/syscall/io/sys_write.hpp"
+#include "kernel/syscall/io/sys_writev.hpp"
+#include "kernel/syscall/proc/sys_id.hpp"
+#include "kernel/syscall/time/sys_clock.hpp"
+#include "kernel/syscall/ipc/sys_epoll.hpp"
+#include "kernel/syscall/ipc/sys_eventfd.hpp"
+#include "kernel/syscall/ipc/sys_futex.hpp"
+#include "kernel/syscall/ipc/sys_pipe.hpp"
+#include "kernel/syscall/ipc/sys_ppoll.hpp"
+#include "kernel/syscall/mm/sys_mmap.hpp"
+#include "kernel/syscall/proc/sys_prlimit.hpp"
+#include "kernel/syscall/proc/sys_wait.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/syscall/sys_capability.hpp"
-#include "kernel/syscall/sys_close.hpp"
-#include "kernel/syscall/sys_epoll.hpp"
-#include "kernel/syscall/sys_eventfd.hpp"
-#include "kernel/syscall/sys_fcntl.hpp"
-#include "kernel/syscall/sys_futex.hpp"
-#include "kernel/syscall/sys_getdents.hpp"
-#include "kernel/syscall/sys_getrandom.hpp"
-#include "kernel/syscall/sys_mmap.hpp"
-#include "kernel/syscall/sys_open.hpp"
-#include "kernel/syscall/sys_openat.hpp"
-#include "kernel/syscall/sys_pipe.hpp"
-#include "kernel/syscall/sys_positioned.hpp"
-#include "kernel/syscall/sys_ppoll.hpp"
-#include "kernel/syscall/sys_pread.hpp"
-#include "kernel/syscall/sys_prlimit.hpp"
-#include "kernel/syscall/sys_read.hpp"
-#include "kernel/syscall/sys_sendfile.hpp"
-#include "kernel/syscall/sys_sigtimedwait.hpp"
-#include "kernel/syscall/sys_stat.hpp"
-#include "kernel/syscall/sys_tgkill.hpp"
-#include "kernel/syscall/sys_uname.hpp"
-#include "kernel/syscall/sys_utimensat.hpp"
-#include "kernel/syscall/sys_wait.hpp"
-#include "kernel/syscall/sys_write.hpp"
+#include "kernel/syscall/signal/sys_sigtimedwait.hpp"
+#include "kernel/syscall/signal/sys_tgkill.hpp"
+#include "kernel/syscall/system/sys_capability.hpp"
+#include "kernel/syscall/system/sys_getrandom.hpp"
+#include "kernel/syscall/system/sys_uname.hpp"
+#include "cinux/port/syscall_numbers.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
 #include "test_assert.hpp"
@@ -54,10 +59,6 @@
 
 // Isolate the *at argument adapters from the VFS implementation.
 namespace cinux::syscall {
-
-unsigned long FileDescriptorLimit() {
-    return CurrentTask()->limits[7][0];
-}
 
 long long OpenPath(const char* /*path*/, Word /*flags*/, Word /*mode*/) {
     return 101;
@@ -74,26 +75,6 @@ long long OpenPathAt(Word /*descriptor*/, const char* relative, Word /*flags*/, 
 long long StatPathAt(Word /*descriptor*/, const char* relative, Word /*destination*/,
                      bool /*follow*/) {
     return std::string_view{relative} == "unsupported" ? -kEopnotsupp : 104;
-}
-int ErrnoFrom(base::KernelError error) {
-    switch (error) {
-    case base::KernelError::kOperationNotPermitted:
-        return 1;
-    case base::KernelError::kPermissionDenied:
-        return 13;
-    case base::KernelError::kNotFound:
-        return 2;
-    case base::KernelError::kWouldBlock:
-        return 11;
-    case base::KernelError::kInterrupted:
-        return 4;
-    case base::KernelError::kBrokenPipe:
-        return 32;
-    case base::KernelError::kInvalidArgument:
-        return 22;
-    default:
-        return 5;
-    }
 }
 base::Result<void> ReclaimUserSpan(const proc::Task& self, unsigned long start,
                                    unsigned long bytes) {
@@ -402,6 +383,12 @@ TEST("syscall face: absolute paths ignore invalid dirfd and relative paths rejec
         frame.rsi              = reinterpret_cast<unsigned long long>(kAbsolute);
         ASSERT_EQ(cinux::syscall::HandleOpenat(frame), 101);
         ASSERT_EQ(cinux::syscall::HandleNewfstatat(frame), 102);
+        // Empty paths are rejected when copying, before examining dirfd or mode.
+        const char empty[] = "";
+        frame.rsi = reinterpret_cast<cinux::syscall::Word>(empty);
+        frame.r10 = 0x1000;
+        ASSERT_EQ(cinux::syscall::HandleOpenat(frame), -cinux::syscall::kEinval);
+        ASSERT_EQ(cinux::syscall::HandleNewfstatat(frame), -cinux::syscall::kEinval);
         cinux::proc::Scheduler::self().exit_current();
     });
 }
@@ -1250,6 +1237,25 @@ TEST("syscall face: futex bitset ops vet their bitset and their op") {
 
 }  // namespace
 
+TEST("clock: native and time64 use the same monotonic source and validate IDs") {
+    using namespace cinux::syscall;
+    SyscallFrame frame{};
+    timespec native{}, wide{};
+    frame.rdi = CLOCK_MONOTONIC;
+    frame.rsi = reinterpret_cast<Word>(&native);
+    ASSERT_EQ(HandleClockGettime(frame), 0);
+    frame.rsi = reinterpret_cast<Word>(&wide);
+    ASSERT_EQ(HandleClockGettime64(frame), 0);
+    ASSERT_TRUE(native.tv_sec > 0 && native.tv_nsec >= 0 && native.tv_nsec < 1'000'000'000L);
+    ASSERT_TRUE(wide.tv_sec > native.tv_sec ||
+                (wide.tv_sec == native.tv_sec && wide.tv_nsec >= native.tv_nsec));
+    ASSERT_TRUE(wide.tv_nsec >= 0 && wide.tv_nsec < 1'000'000'000L);
+    frame.rdi = 99;
+    ASSERT_EQ(HandleClockGettime(frame), -kEinval);
+    frame.rsi = 0;
+    ASSERT_EQ(HandleClockGettime64(frame), -kEfault);
+}
+
 int main() {
     return cinux::test::RunAll();
 }
@@ -1287,10 +1293,9 @@ void run_positioned_body() {
     frame.rsi = 20;
     ASSERT_EQ(cinux::syscall::HandleFtruncate(frame), 0);
     ASSERT_EQ(self->files->get(fd).value()->offset, 123UL);
-    struct Vector {
-        unsigned long long base, bytes;
-    } vectors[2] = {{reinterpret_cast<unsigned long long>("abc"), 3},
-                    {reinterpret_cast<unsigned long long>("def"), 3}};
+    char first[] = "abc";
+    char second[] = "def";
+    iovec vectors[] = {{first, 3}, {second, 3}};
     frame.rsi    = reinterpret_cast<cinux::syscall::Word>(vectors);
     frame.rdx    = 2;
     frame.r10    = 8;
@@ -1302,6 +1307,18 @@ void run_positioned_body() {
         ASSERT_EQ(tail[n], 0);
     }
     ASSERT_EQ(self->files->get(fd).value()->offset, 123UL);
+    ASSERT_EQ(cinux::syscall::HandleWritev(frame), 6);
+    ASSERT_EQ(self->files->get(fd).value()->offset, 129UL);
+    vectors[1].iov_base = nullptr;
+    ASSERT_EQ(cinux::syscall::HandleWritev(frame), 3);
+    ASSERT_EQ(self->files->get(fd).value()->offset, 132UL);
+    ASSERT_EQ(cinux::syscall::HandlePwritev(frame), 3);
+    ASSERT_EQ(self->files->get(fd).value()->offset, 132UL);
+    frame.rdx = 1025;
+    ASSERT_EQ(cinux::syscall::HandleWritev(frame), -cinux::syscall::kEinval);
+    ASSERT_EQ(cinux::syscall::HandleGetpid(frame), static_cast<long long>(self->tgid));
+    ASSERT_EQ(cinux::syscall::HandleGettid(frame), static_cast<long long>(self->pid));
+    ASSERT_EQ(cinux::syscall::HandleGetppid(frame), static_cast<long long>(self->ppid()));
     ASSERT_TRUE(self->files->free(fd).ok());
     cinux::proc::Scheduler::self().exit_current();
 }

@@ -77,16 +77,6 @@ struct Fadt {
 };
 
 /**
- * @brief         Whether a byte range is an ACPI table image.
- * @param[in]     bytes   The table's first byte.
- * @param[in]     length  The table's own length field.
- * @return        True when the whole-table sum is zero.
- * @since         0.1.0
- * @ingroup       kernel_driver
- */
-[[nodiscard]] bool TableSumsToZero(const void* bytes, unsigned long length);
-
-/**
  * @brief         Scans memory for the root pointer and its directory.
  * @return        Pointer to the RSDP, or nullptr when absent.
  * @note          Two sweeps after the spec's own order: the EBDA's

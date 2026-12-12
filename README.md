@@ -80,7 +80,7 @@ cmake -B build -S . -DCINUX_ARCHITECTURE=armv7 -DCINUX_ARM_ROOTFS=/path/to/your.
 
 ## 装备你的机器
 
-最小配置是 GCC ≥ 14 加 CMake ≥ 3.16，够跑宿主测试：
+最小配置是 GCC ≥ 14 加 CMake ≥ 3.20，够跑宿主测试：
 
 ```bash
 cmake --build build --target test_host -j$(nproc)

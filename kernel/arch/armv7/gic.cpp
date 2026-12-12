@@ -4,8 +4,12 @@ namespace cinux::armv7 {
 
 namespace {
 
+/// GIC distributor window on the i.MX6ULL.
+constexpr std::uintptr_t kGicDistributorBase = 0x00A01000U;
+/// GIC CPU interface window on the i.MX6ULL.
+constexpr std::uintptr_t kGicCpuInterfaceBase = 0x00A02000U;
+
 constexpr std::uint32_t kGicdCtlr      = 0x000;
-constexpr std::uint32_t kGicdIgroup    = 0x080;
 constexpr std::uint32_t kGicdIsenabler = 0x100;
 constexpr std::uint32_t kGicdIpriority = 0x400;
 constexpr std::uint32_t kGiccCtlr      = 0x000;

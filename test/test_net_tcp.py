@@ -2,7 +2,7 @@
 """Check BusyBox nc over loopback with Ethernet attached and two guest CPUs.
 
 Requires a built boot_image and a rootfs containing static BusyBox. QEMU uses
-snapshot disks and private serial/log paths. Select --accel tcg without KVM.
+snapshot disks and private serial/log paths. The configured accelerator is used unless --accel overrides it.
 """
 
 import argparse
@@ -23,7 +23,7 @@ def main():
     root = pathlib.Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=pathlib.Path, default=root / "build")
-    parser.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
+    parser.add_argument("--accel", choices=("kvm", "tcg"))
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--log-dir", type=pathlib.Path)
     args = parser.parse_args()
@@ -34,11 +34,12 @@ def main():
         disk.seek(32 * 512)
         if disk.read(len(kernel)) != kernel:
             parser.error("boot image differs from kernel.bin; rebuild target boot_image")
-    if args.accel == "kvm" and not pathlib.Path("/dev/kvm").exists():
-        parser.error("/dev/kvm is unavailable; explicitly select --accel tcg")
     options = (build / "qemu-eco-args.txt").read_text().splitlines()
-    options[options.index("-accel") + 1] = args.accel
-    options[options.index("-cpu") + 1] = "host" if args.accel == "kvm" else "max"
+    if args.accel:
+        options[options.index("-accel") + 1] = args.accel
+        options[options.index("-cpu") + 1] = "host" if args.accel == "kvm" else "max"
+    if options[options.index("-accel") + 1] == "kvm" and not pathlib.Path("/dev/kvm").exists():
+        parser.error("/dev/kvm is unavailable; explicitly select --accel tcg")
     options[options.index("-smp") + 1] = "2"
     work = args.log_dir.resolve() if args.log_dir else pathlib.Path(tempfile.mkdtemp(prefix="cinux-tcp-"))
     work.mkdir(parents=True, exist_ok=True)

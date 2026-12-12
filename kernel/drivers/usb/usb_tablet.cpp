@@ -24,8 +24,7 @@ bool UsbTablet::init() {
     }
     usb::KeyboardEp endpoint{};
     for (usb::HostDriver* candidate : usb::Hosts()) {
-        if (candidate != nullptr &&
-            device_.enumerate(*candidate, usb::kHidProtocolNone, endpoint)) {
+        if (device_.enumerate(*candidate, usb::kHidProtocolNone, endpoint)) {
             host_ = candidate;
             break;
         }

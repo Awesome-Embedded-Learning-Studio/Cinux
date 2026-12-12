@@ -20,8 +20,8 @@
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/sync.hpp"
 #include "kernel/net/ifaces.hpp"
-#include "kernel/syscall/sys_clock.hpp"
-#include "kernel/syscall/syscall_internal.hpp"
+#include "kernel/time/clock.hpp"
+#include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/uaccess.hpp"
 
 namespace cinux::net {
@@ -470,7 +470,7 @@ void RawSocket::take(void* context, const unsigned char* bytes, size_t length,
     Waiting entry{};
     entry.from.address = header.source;
     entry.from.received_ttl = bytes[8];
-    entry.from.received_ns = syscall::RealtimeNanoseconds();
+    entry.from.received_ns = time::RealtimeNanoseconds();
     entry.from.datagram_bytes = length;
     entry.length       = length;
     base::CopyBytes(entry.bytes, bytes, length);
@@ -605,7 +605,7 @@ void PingSocket::take(void* context, const unsigned char* bytes, size_t length,
     entry.from.address = header.source;
     entry.length       = length - header.header_bytes;
     entry.from.received_ttl = bytes[8];
-    entry.from.received_ns = syscall::RealtimeNanoseconds();
+    entry.from.received_ns = time::RealtimeNanoseconds();
     entry.from.datagram_bytes = entry.length;
     base::CopyBytes(entry.bytes, icmp, entry.length);
     if (self.waiting_.push(entry)) {

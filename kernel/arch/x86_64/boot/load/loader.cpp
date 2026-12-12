@@ -17,6 +17,13 @@ extern unsigned g_len;
 
 
 namespace {
+constexpr unsigned int kFerryWindowSectors = 127;
+
+unsigned int sectors_for(unsigned long long bytes) {
+    const auto kNeeded = static_cast<unsigned int>((bytes + 511ULL) / 512ULL);
+    return kNeeded < kFerryWindowSectors ? kNeeded : kFerryWindowSectors;
+}
+
 Dap g_window_dap = {.size     = 16,
                     .reserved = 0,
                     .count    = kFerryWindowSectors,
@@ -57,7 +64,7 @@ LoadStatus LoadKernel(const ImageHeader& header) {
     uint64_t paddr        = header.load_paddr;
     bool     first_window = true;
     while (remaining > 0) {
-        auto const kSectors = SectorsFor(remaining, kFerryWindowSectors);
+        auto const kSectors = sectors_for(remaining);
         g_window_dap.count  = static_cast<unsigned short>(kSectors);
         g_window_dap.lba    = lba;
         if (!read_window()) {

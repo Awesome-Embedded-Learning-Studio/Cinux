@@ -30,20 +30,6 @@
 namespace cinux::net {
 
 /**
- * @brief   The loopback interface's name, as the roll spells it.
- * @since   0.7.0
- * @ingroup kernel_net
- */
-inline constexpr char kLoopbackName[] = "lo";
-
-/**
- * @brief   The wired interface's name, as the roll spells it.
- * @since   0.7.0
- * @ingroup kernel_net
- */
-inline constexpr char kWireName[] = "eth0";
-
-/**
  * @brief   The longest name the roll spells, IFNAMSIZ-shaped.
  * @since   0.7.0
  * @ingroup kernel_net
@@ -126,14 +112,5 @@ bool ReadInterfaceFacts(const char* name, InterfaceFacts& into);
  * @ingroup       kernel_net
  */
 [[nodiscard]] bool NameInterfaceAt(unsigned long ordinal, char* out);
-
-/**
- * @brief         How many interfaces the roll holds.
- * @return        One or two: the loopback always, the wire when
- *                attached.
- * @since         0.7.0
- * @ingroup       kernel_net
- */
-[[nodiscard]] unsigned long InterfaceCount();
 
 }  // namespace cinux::net

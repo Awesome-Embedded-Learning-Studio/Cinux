@@ -13,7 +13,9 @@ offending entry named and the numbers that failed spelled out.
 import argparse
 import json
 import pathlib
+import shutil
 import sys
+import tempfile
 
 KINDS = ("payload", "marker", "mbr")
 
@@ -58,25 +60,25 @@ def check_common(label: str, image: dict) -> int:
     return sector_size
 
 
-def resolve_size(image: dict, sector_size: int, sources: dict,
-                 label: str) -> int:
-    """Fixed count, or 'auto': the image ends one sector past its
-    farthest payload or marker, so any volume length bakes a whole
-    card without hand-tuned totals."""
-    size_bytes = image.get("size_bytes")
-    if isinstance(size_bytes, int):
-        if size_bytes <= 0:
-            fail(f"{label}: bad size_bytes {size_bytes!r}")
-        if size_bytes % sector_size:
-            fail(f"{label}: size_bytes {size_bytes} is not a whole number "
-                 f"of {sector_size}-byte sectors")
-        return size_bytes
+def plan_image(image: dict, sector_size: int, sources: dict, label: str) -> tuple:
+    """Resolve every extent before opening the output, including for --plan."""
+    size = image.get("size_bytes")
+    if size != "auto" and (size <= 0 or size % sector_size):
+        fail(f"{label}: size_bytes must be a positive whole number of sectors")
+    extents = {}
     end = 0
     for entry in image["entries"]:
         if entry["kind"] == "mbr":
-            continue  # the table stamps sector zero, which payloads cover
+            continue  # The partition table deliberately patches sector zero.
         name = f"{label}/{entry['name']}"
-        offset = entry_offset(entry, sector_size, name)
+        if "align_lba" in entry:
+            alignment = entry["align_lba"]
+            if not isinstance(alignment, int) or alignment <= 0 or "at_lba" in entry or "at_byte" in entry:
+                fail(f"{name}: align_lba must be a positive alignment instead of a fixed offset")
+            unit = alignment * sector_size
+            offset = (end + unit - 1) // unit * unit
+        else:
+            offset = entry_offset(entry, sector_size, name)
         if entry["kind"] == "payload":
             source = entry.get("source")
             if not source or source not in sources:
@@ -85,14 +87,26 @@ def resolve_size(image: dict, sector_size: int, sources: dict,
             if not path.is_file():
                 fail(f"{name}: source file {path} does not exist")
             length = path.stat().st_size
-        elif entry["kind"] == "marker":
-            length = len(hex_bytes(name, entry.get("hex", "")))
+            capacity = entry.get("capacity_sectors")
+            if capacity is not None:
+                if not isinstance(capacity, int) or capacity <= 0:
+                    fail(f"{name}: bad capacity_sectors {capacity!r}")
+                if length > capacity * sector_size:
+                    fail(f"{name}: {length} bytes exceed capacity_sectors={capacity}")
         else:
-            length = 0
+            length = len(hex_bytes(name, entry.get("hex", "")))
+        for other, (start, count) in extents.items():
+            if offset < start + count and start < offset + length:
+                fail(f"{name}: overlaps {other} at byte {max(offset, start)}")
+        extents[entry["name"]] = offset, length
         end = max(end, offset + length)
-    if end <= 0:
-        fail(f"{label}: size_bytes 'auto' found nothing to size from")
-    return (end + sector_size - 1) // sector_size * sector_size
+        if size != "auto" and end > size:
+            fail(f"{name}: end {end} exceeds image size {size}")
+    if size == "auto":
+        if end <= 0:
+            fail(f"{label}: size_bytes 'auto' found nothing to size from")
+        size = (end + sector_size - 1) // sector_size * sector_size
+    return size, extents
 
 
 def entry_offset(entry: dict, sector_size: int, name: str) -> int:
@@ -118,46 +132,7 @@ def hex_bytes(name: str, value: str) -> bytes:
     return raw
 
 
-def apply_payload(entry: dict, name: str, sector_size: int, size_bytes: int,
-                  sources: dict, disk) -> tuple:
-    source = entry.get("source")
-    if not source or source not in sources:
-        fail(f"{name}: source '{source}' was not provided on the command line")
-    path = pathlib.Path(sources[source])
-    if not path.is_file():
-        fail(f"{name}: source file {path} does not exist")
-    offset = entry_offset(entry, sector_size, name)
-    file_size = path.stat().st_size
-    end = offset + file_size
-    if end > size_bytes:
-        fail(f"{name}: {file_size} bytes at offset {offset} run past the "
-             f"{size_bytes}-byte image")
-    capacity = entry.get("capacity_sectors")
-    if capacity is not None:
-        if not isinstance(capacity, int) or capacity <= 0:
-            fail(f"{name}: bad capacity_sectors {capacity!r}")
-        limit = offset + capacity * sector_size
-        if end > limit:
-            fail(f"{name}: {file_size} bytes need "
-                 f"{(file_size + sector_size - 1) // sector_size} sectors "
-                 f"but capacity_sectors is {capacity}")
-    disk.seek(offset)
-    disk.write(path.read_bytes())
-    return offset, file_size
-
-
-def apply_marker(entry: dict, name: str, sector_size: int, size_bytes: int,
-                 disk) -> tuple:
-    raw = hex_bytes(name, entry.get("hex", ""))
-    offset = entry_offset(entry, sector_size, name)
-    if offset + len(raw) > size_bytes:
-        fail(f"{name}: marker runs past the {size_bytes}-byte image")
-    disk.seek(offset)
-    disk.write(raw)
-    return offset, len(raw)
-
-
-def apply_mbr(entry: dict, name: str, size_bytes: int, disk) -> tuple:
+def mbr_fields(entry: dict, name: str, size_bytes: int, extents: dict) -> tuple:
     partition = entry.get("partition")
     if not isinstance(partition, dict):
         fail(f"{name}: the mbr kind needs a partition object")
@@ -165,6 +140,12 @@ def apply_mbr(entry: dict, name: str, size_bytes: int, disk) -> tuple:
     if not isinstance(index, int) or not 0 <= index <= 3:
         fail(f"{name}: partition index {index!r} is outside 0..3")
     start_lba = partition.get("start_lba")
+    if isinstance(start_lba, str):
+        # An aligned payload and its partition must move together. MBR LBAs
+        # are always expressed in 512-byte units, even for byte offsets.
+        if start_lba not in extents or extents[start_lba][0] % 512:
+            fail(f"{name}: unknown or unaligned partition payload {start_lba!r}")
+        start_lba = extents[start_lba][0] // 512
     if not isinstance(start_lba, int) or start_lba <= 0:
         fail(f"{name}: bad partition start_lba {start_lba!r}")
     total_sectors = size_bytes // 512
@@ -184,16 +165,9 @@ def apply_mbr(entry: dict, name: str, size_bytes: int, disk) -> tuple:
     type_byte = hex_bytes(name, partition.get("type_hex", ""))
     if len(type_byte) != 1:
         fail(f"{name}: type_hex must be exactly one byte")
-    entry_base = 446 + 16 * index
-    disk.seek(entry_base + 4)
-    disk.write(type_byte)
-    disk.seek(entry_base + 8)
-    disk.write(start_lba.to_bytes(4, "little"))
-    disk.seek(entry_base + 12)
-    disk.write(sector_count.to_bytes(4, "little"))
-    disk.seek(510)
-    disk.write(b"\x55\xAA")
-    return entry_base, 16
+    if start_lba >= 2**32 or sector_count >= 2**32:
+        fail(f"{name}: partition start or length exceeds 32-bit MBR fields")
+    return 446 + 16 * index, type_byte, start_lba, sector_count
 
 
 def main() -> None:
@@ -220,7 +194,9 @@ def main() -> None:
         if key in sources:
             fail(f"--source {key} given twice")
         sources[key] = value
-    size_bytes = resolve_size(image, sector_size, sources, label)
+    size_bytes, extents = plan_image(image, sector_size, sources, label)
+    partitions = {e["name"]: mbr_fields(e, f"{label}/{e['name']}", size_bytes, extents)
+                  for e in image["entries"] if e["kind"] == "mbr"}
 
     print(f"[layout] {args.layout.name}: {len(image['entries'])} entries, "
           f"{size_bytes} bytes, format {image.get('format', 'raw')}",
@@ -232,23 +208,47 @@ def main() -> None:
     if args.output is None:
         fail("writing an image needs --output")
 
+    if args.output.exists() and any(args.output.samefile(path) for path in sources.values()
+                                    if pathlib.Path(path).exists()):
+        fail("output must not overwrite a source payload")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("wb") as disk:
+    # Never leave a newer, incomplete output for an incremental build to reuse.
+    with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".layout-") as work:
+        staged = pathlib.Path(work) / args.output.name
+        write_image(staged, image, size_bytes, sources, extents, partitions)
+        staged.replace(args.output)
+    print(f"[layout] {args.output}: assembled", flush=True)
+
+
+def write_image(path, image, size_bytes, sources, extents, partitions):
+    with path.open("wb") as disk:
         disk.truncate(size_bytes)
-        for entry in image["entries"]:
-            name = f"{label}/{entry['name']}"
-            if entry["kind"] == "payload":
-                offset, length = apply_payload(entry, name, sector_size,
-                                               size_bytes, sources, disk)
-            elif entry["kind"] == "marker":
-                offset, length = apply_marker(entry, name, sector_size,
-                                              size_bytes, disk)
+        # Stamp partition fields after copying the boot sector, regardless of
+        # their position in the table.
+        for entry in sorted(image["entries"], key=lambda e: e["kind"] == "mbr"):
+            name = entry["name"]
+            if entry["kind"] == "mbr":
+                offset, type_byte, start, count = partitions[name]
+                length = 16
+                disk.seek(offset + 4)
+                disk.write(type_byte)
+                disk.seek(offset + 8)
+                disk.write(start.to_bytes(4, "little"))
+                disk.write(count.to_bytes(4, "little"))
+                disk.seek(510)
+                disk.write(b"\x55\xAA")
             else:
-                offset, length = apply_mbr(entry, name, size_bytes, disk)
+                offset, length = extents[name]
+                disk.seek(offset)
+                if entry["kind"] == "payload":
+                    with open(sources[entry["source"]], "rb") as payload:
+                        shutil.copyfileobj(payload, disk)
+                    if disk.tell() != offset + length:
+                        fail(f"{name}: payload size changed during assembly")
+                else:
+                    disk.write(hex_bytes(name, entry["hex"]))
             print(f"[layout]   {entry['name']:12s} kind {entry['kind']:7s} "
                   f"at byte {offset:8d}, {length} bytes", flush=True)
-            disk.flush()
-    print(f"[layout] {args.output}: assembled", flush=True)
 
 
 if __name__ == "__main__":

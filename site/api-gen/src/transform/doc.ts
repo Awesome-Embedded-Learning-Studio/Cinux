@@ -17,7 +17,8 @@ export function flattenPlain(node: DescNode): string {
 }
 
 /** 把任意描述节点挤成纯文本;ref/computeroutput 输出为 `code` */
-export function flattenDesc(node: DescNode): string {  if (node === undefined || node === null) return ''
+function flattenDesc(node: DescNode): string {
+  if (node === undefined || node === null) return ''
   if (typeof node === 'string') return node.trim()
   if (typeof node === 'number') return String(node)
   if (Array.isArray(node)) {
@@ -55,7 +56,7 @@ export function extractBrief(brief: DescNode): string {
 }
 
 /** detaileddescription 结构化字段 */
-export interface DetailFields {
+interface DetailFields {
   params: { name: string, direction?: 'in' | 'out' | 'inout', description: string }[]
   returns: string
   note: string
@@ -68,7 +69,7 @@ export interface DetailFields {
 /** @since 写法归一:v0.3.0 / 0.3.0 → 0.3.0。
  *  有些注释把说明文字接在同一行(@since 0.3.0 Where the...),只取开头的
  *  版本号,最多三段数字。 */
-export function normalizeSince(raw: string): string {
+function normalizeSince(raw: string): string {
   const m = raw.trim().match(/^v?(\d+(?:\.\d+){0,3})/i)
   return m ? m[1] : ''
 }

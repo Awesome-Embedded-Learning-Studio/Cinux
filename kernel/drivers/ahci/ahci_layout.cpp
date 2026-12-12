@@ -24,6 +24,20 @@ namespace cinux::driver {
 
 namespace {
 
+/// @brief FIS type: a register request from host to device.
+constexpr uint8_t kFisRegisterHostToDevice = 0x27;
+
+/// @brief FIS flag: the device shall update its command register.
+constexpr uint8_t kFisFlagCommand = 0x80;
+
+/// @brief Device register value asking for 48-bit LBA addressing.
+constexpr uint8_t kAtaDeviceLba = 0x40;
+
+static_assert(kFisRegisterHostToDevice == 0x27, "register FIS type is 0x27 per the spec table");
+static_assert(kFisFlagCommand == 0x80,
+              "the command flag is bit seven, not the scouting note's six");
+static_assert(kAtaDeviceLba == 0x40, "the LBA selector is 0x40");
+
 /// @brief Command header field: FIS length counted in dwords.
 constexpr cinux::base::bit::BitRange kHeaderFisLength{.low = 0, .width = 5};
 

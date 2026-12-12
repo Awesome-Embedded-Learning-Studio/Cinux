@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Network smoke on a two-CPU KVM guest with the static busybox rootfs."""
+"""Network smoke on a two-CPU guest using the configured ecosystem volume."""
 
 import argparse
 import os
 import pathlib
 import re
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "mcp"))
 import qemu
+from qemu_args import device_args
 
 
 def text_to_keys(text):
@@ -51,9 +53,19 @@ def main():
     parser.add_argument("--image", default="build/boot/cinux-boot.img")
     parser.add_argument("--log", type=pathlib.Path, default=pathlib.Path("build/net-ping.log"))
     args = parser.parse_args()
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        parser.error("/dev/kvm is unavailable or inaccessible; KVM is required")
-    session = qemu.Session(args.image, config_name="qemu-eco-args.txt", snapshot=True)
+    config = "qemu-eco-args.txt"
+    devices = device_args(args.image, config)
+    if devices[devices.index("-accel") + 1] == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        parser.error("configured KVM is unavailable or inaccessible")
+    # Do not remove an interactive MCP session's socket or serial transcript.
+    args.log.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.log.parent, prefix="ping-") as temporary:
+        qemu.MON_PATH = str(pathlib.Path(temporary) / "monitor")
+        qemu.SERIAL_PATH = str(pathlib.Path(temporary) / "serial")
+        return run(qemu.Session(args.image, config_name=config, snapshot=True), args.log)
+
+
+def run(session, log):
     try:
         session.boot()
         wait_after(0, [r"\[smp\] 2 CPUs online", r"/ #"], 30)
@@ -98,8 +110,7 @@ def main():
         print(f"[net-ping] FAIL: {error}", file=sys.stderr)
         return 1
     finally:
-        args.log.parent.mkdir(parents=True, exist_ok=True)
-        args.log.write_text(serial_text())
+        log.write_text(serial_text())
         if session.proc is not None and session.proc.poll() is None:
             session.quit(2)
 

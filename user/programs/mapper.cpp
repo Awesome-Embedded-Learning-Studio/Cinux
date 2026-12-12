@@ -1,11 +1,13 @@
 #include <api/syscall.hpp>
 
 #include "kernel/arch/context.hpp"
+#include "kernel/arch/page.hpp"
 #include "kernel/syscall/syscall.hpp"
+#include "common/output.hpp"
 
 namespace {
 
-constexpr unsigned long long kPageSize     = 4096;
+constexpr unsigned long long kPageSize     = cinux::arch::page::kSize;
 constexpr unsigned long long kAnonPages    = 3;
 constexpr unsigned long long kFirstXmmWord = 20;
 constexpr unsigned long long kProbeWords   = 16;
@@ -60,21 +62,9 @@ SyscallProbe probe_syscall(cinux::syscall::SyscallNr number) {
     return {.result = result, .preserved = probe_matches(kExpected, actual)};
 }
 
-unsigned long long text_len(const char* text) {
-    unsigned long long length = 0;
-    while (text[length] != '\0') {
-        ++length;
-    }
-    return length;
-}
-
-void put(const char* text) {
-    static_cast<void>(user::Write(1, text, text_len(text)));
-}
-
 void report(const char* step, bool passed) {
-    put(step);
-    put(passed ? ": ok\n" : ": FAIL\n");
+    user::Put(step);
+    user::Put(passed ? ": ok\n" : ": FAIL\n");
     if (!passed) {
         user::Exit(1);
     }
@@ -174,9 +164,9 @@ extern "C" void UserMain() {
     report("wait for xmm child", user::Wait4(kFork.result, &status) == kFork.result && status == 0);
 
     const unsigned long long kDeep = descend(256, 1);
-    put("deep stack press: ok\n");
+    user::Put("deep stack press: ok\n");
     static_cast<void>(kDeep);
 
-    put("mapper: all green\n");
+    user::Put("mapper: all green\n");
     user::Exit(7);
 }

@@ -16,8 +16,7 @@
  * @copyright Copyright (c) 2026
  */
 
-#ifndef CINUX_ARCH_ROOT_PORT_HPP_
-#define CINUX_ARCH_ROOT_PORT_HPP_
+#pragma once
 
 namespace cinux::driver {
 class BlockPort;
@@ -31,5 +30,3 @@ namespace cinux::arch {
 driver::BlockPort* MakeRootPort(unsigned long long (**wall_clock)());
 
 }  // namespace cinux::arch
-
-#endif  // CINUX_ARCH_ROOT_PORT_HPP_

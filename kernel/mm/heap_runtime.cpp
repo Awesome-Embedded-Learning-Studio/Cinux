@@ -41,16 +41,7 @@ bool map_heap_pages(unsigned long spot, unsigned long bytes) {
     return true;
 }
 
-}  // namespace
-
-bool BringUpHeap() {
-    unsigned long const kBase = cinux::arch::space::kHeapBase + kHeapLowerGuardBytes;
-    if (!map_heap_pages(kBase, kHeapInitialBytes)) {
-        return false;
-    }
-    return Heap::self().init(kBase, kHeapInitialBytes);
-}
-
+// Grow by whole pages plus one spare for block headers.
 void* HeapAllocate(unsigned long bytes) {
     const cinux::arch::IrqGuard kGuard;
     const auto                  kLock = g_heap_gate.guard();
@@ -72,6 +63,16 @@ bool HeapFree(void* block) {
     return Heap::self().free(block);
 }
 
+}  // namespace
+
+bool BringUpHeap() {
+    unsigned long const kBase = cinux::arch::space::kHeapBase + kHeapLowerGuardBytes;
+    if (!map_heap_pages(kBase, kHeapInitialBytes)) {
+        return false;
+    }
+    return Heap::self().init(kBase, kHeapInitialBytes);
+}
+
 }  // namespace cinux::mm
 
 void* operator new(std::size_t bytes) {
@@ -81,9 +82,7 @@ void* operator new(std::size_t bytes) {
 }
 
 void* operator new[](std::size_t bytes) {
-    void* const kBlock = cinux::mm::HeapAllocate(static_cast<unsigned long>(bytes));
-    cinux::base::safety::Check(kBlock != nullptr, "kernel heap exhausted");
-    return kBlock;
+    return ::operator new(bytes);
 }
 
 void operator delete(void* block) noexcept {
@@ -93,23 +92,14 @@ void operator delete(void* block) noexcept {
     cinux::base::safety::Check(cinux::mm::HeapFree(block), "invalid heap free");
 }
 
-void operator delete(void* block, std::size_t size [[maybe_unused]]) noexcept {
-    if (block == nullptr) {
-        return;
-    }
-    cinux::base::safety::Check(cinux::mm::HeapFree(block), "invalid heap free");
+void operator delete(void* block, std::size_t) noexcept {
+    ::operator delete(block);
 }
 
 void operator delete[](void* block) noexcept {
-    if (block == nullptr) {
-        return;
-    }
-    cinux::base::safety::Check(cinux::mm::HeapFree(block), "invalid heap free");
+    ::operator delete(block);
 }
 
-void operator delete[](void* block, std::size_t size [[maybe_unused]]) noexcept {
-    if (block == nullptr) {
-        return;
-    }
-    cinux::base::safety::Check(cinux::mm::HeapFree(block), "invalid heap free");
+void operator delete[](void* block, std::size_t) noexcept {
+    ::operator delete(block);
 }

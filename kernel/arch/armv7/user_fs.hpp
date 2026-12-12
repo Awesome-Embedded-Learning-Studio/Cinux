@@ -17,18 +17,10 @@
 
 #pragma once
 
-namespace cinux::fs {
-struct FsOps;
-class Vfs;
-}  // namespace cinux::fs
-
 namespace cinux::armv7::userfs {
 
 /// Mounts the card's volume and seats the console face. Call once from
 /// kernel init before the first task runs.
 void init();
-
-/// The mount table the user world resolves through.
-cinux::fs::Vfs& vfs();
 
 }  // namespace cinux::armv7::userfs

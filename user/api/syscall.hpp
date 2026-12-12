@@ -20,6 +20,7 @@
 
 #include "kernel/arch/syscall_abi.hpp"
 #include "kernel/syscall/signal.hpp"
+#include "cinux/port/syscall_numbers.hpp"
 #include "kernel/syscall/syscall.hpp"
 
 namespace user {

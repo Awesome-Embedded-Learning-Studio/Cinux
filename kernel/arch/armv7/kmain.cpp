@@ -16,10 +16,10 @@
 #include "kernel/arch/armv7/gic.hpp"
 #include "kernel/arch/armv7/instructions.hpp"
 #include "kernel/arch/armv7/lcdif.hpp"
-#include "kernel/arch/armv7/mmu.hpp"
 #include "kernel/arch/armv7/per_cpu.hpp"
-#include "kernel/arch/armv7/selfcheck.hpp"
-#include "kernel/arch/armv7/task_switch.hpp"
+#if defined(CINUX_ARM_SELFTEST)
+#include "kernel/arch/armv7/selftest/selfcheck.hpp"
+#endif
 #include "kernel/arch/armv7/timer.hpp"
 #include "kernel/arch/armv7/uart.hpp"
 #include "kernel/arch/armv7/user_fs.hpp"
@@ -28,6 +28,7 @@
 #include "kernel/arch/page_walk.hpp"
 #include "kernel/boot/boot_info.hpp"
 #include "kernel/boot/print.hpp"
+#include "kernel/console/console.hpp"
 #include "kernel/drivers/usb/ehci.hpp"
 #include "kernel/drivers/usb/hcd.hpp"
 #include "kernel/drivers/usb/usb_keyboard.hpp"
@@ -37,12 +38,6 @@
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/pmm.hpp"
 #include "kernel/mm/vmm.hpp"
-#include "kernel/platform/bus.hpp"
-#include "kernel/platform/clock.hpp"
-#include "kernel/platform/firmware.hpp"
-#include "kernel/platform/interrupt.hpp"
-#include "kernel/platform/io.hpp"
-#include "kernel/platform/ps2.hpp"
 #include "kernel/proc/fault_resolve.hpp"
 #include "kernel/proc/sched_class.hpp"
 #include "kernel/proc/scheduler.hpp"
@@ -55,38 +50,6 @@ namespace {
 /// The boot core's scratch block. The self-check image swaps in its own
 /// during the probe; a production boot keeps this one for good.
 cinux::arch::per_cpu::PerCpu g_boot_per_cpu{};
-
-void PrintUnsigned(unsigned long long value) {
-    char digits[21];
-    int  count = 0;
-    if (value == 0) {
-        cinux::armv7::UartPutChar('0');
-        return;
-    }
-    while (value != 0) {
-        digits[count] = static_cast<char>('0' + (value % 10U));
-        value /= 10U;
-        ++count;
-    }
-    while (count > 0) {
-        --count;
-        cinux::armv7::UartPutChar(digits[count]);
-    }
-}
-
-void PrintHex(unsigned long long value) {
-    constexpr char kDigits[] = "0123456789ABCDEF";
-    bool           started   = false;
-    for (int shift = 60; shift >= 0; shift -= 4) {
-        const unsigned nibble = static_cast<unsigned>((value >> shift) & 0xFU);
-        if (nibble != 0 || started || shift == 0) {
-            cinux::armv7::UartPutChar(kDigits[nibble]);
-            started = true;
-        }
-    }
-}
-
-}  // namespace
 
 /// The full-boot lane: the card's world is adopted by the file world,
 /// the fault resolver is the shared one, and the kernel_init ladder --
@@ -120,6 +83,8 @@ void run_init_lane() {
     }
 }
 
+}  // namespace
+
 extern "C" [[noreturn]] void kmain() {
     cinux::armv7::UartInit();
     // The per-CPU block is bring-up, not a probe: the scheduler, the
@@ -129,13 +94,9 @@ extern "C" [[noreturn]] void kmain() {
     cinux::console::InitConsole(console_seat);
     cinux::armv7::UartWrite("\nCinux armv7: alive on i.MX6ULL\n");
 
-    cinux::armv7::UartWrite("[armv7] page ");
-    PrintUnsigned(cinux::arch::page::kSize);
-    cinux::armv7::UartWrite(" bytes, timer: freq ");
-    PrintUnsigned(cinux::armv7::TimerFrequency());
-    cinux::armv7::UartWrite(" Hz, counter 0x");
-    PrintHex(cinux::armv7::TimerCounter());
-    cinux::armv7::UartWrite("\n");
+    cinux::print::Println("[armv7] page %lu bytes, timer: freq %u Hz, counter 0x%llX",
+                          cinux::arch::page::kSize, cinux::armv7::TimerFrequency(),
+                          cinux::armv7::TimerCounter());
 
     static_assert(cinux::arch::page::kLeafLevel == cinux::arch::page::WalkLevel::kL2,
                   "the bring-up image walks two levels");
@@ -163,11 +124,7 @@ extern "C" [[noreturn]] void kmain() {
         if (!cinux::armv7::ReadMemoryRange(kDtbAddress, range)) {
             cinux::armv7::UartWrite("[armv7] dtb missing or unreadable\n");
         } else {
-            cinux::armv7::UartWrite("[armv7] dtb memory 0x");
-            PrintHex(range.base);
-            cinux::armv7::UartWrite(" + 0x");
-            PrintHex(range.size);
-            cinux::armv7::UartWrite("\n");
+            cinux::print::Println("[armv7] dtb memory 0x%llX + 0x%llX", range.base, range.size);
 
             // The firmware face: the same name the x86 lane reads from
             // fw_cfg answers from the tree this port booted with.
@@ -199,12 +156,13 @@ extern "C" [[noreturn]] void kmain() {
             if (cinux::mm::Pmm::self().init(info)) {
                 cinux::mm::BringUpAddressSpace(info);
                 cinux::armv7::UartWrite("[armv7] mmu on\n");
+#if defined(CINUX_ARM_SELFTEST)
                 cinux::armv7::UartWrite(cinux::armv7::TwoLevelDemo()
                                             ? "[armv7] two-level page ok\n"
                                             : "[armv7] two-level page FAILED\n");
-                cinux::armv7::UartWrite("[armv7] pmm free pages ");
-                PrintUnsigned(cinux::mm::Pmm::self().free_page_count());
-                cinux::armv7::UartWrite("\n");
+#endif
+                cinux::print::Println("[armv7] pmm free pages %lu",
+                                      cinux::mm::Pmm::self().free_page_count());
 #if defined(CINUX_ARM_SELFTEST)
                 cinux::armv7::UartWrite(cinux::armv7::RunPmmSelfCheck()
                                             ? "[armv7] selfcheck pmm ok\n"
@@ -218,16 +176,19 @@ extern "C" [[noreturn]] void kmain() {
                                           : "[armv7] selfcheck heap FAILED");
 #endif
                 if (cinux::mm::BringUpHeap()) {
+#if defined(CINUX_ARM_SELFTEST)
                     auto* const probe = new unsigned long(0x114514UL);
                     cinux::print::Println("[armv7] paged heap live, probe %X", *probe);
                     delete probe;
-#if defined(CINUX_ARM_SELFTEST)
                     cinux::print::Println(cinux::armv7::RunMapSelfCheck()
                                               ? "[armv7] mapped page ok"
                                               : "[armv7] mapped page FAILED");
                     cinux::print::Println(cinux::armv7::RunContextSelfCheck()
                                               ? "[armv7] context switch ok"
                                               : "[armv7] context switch FAILED");
+                    cinux::print::Println(cinux::armv7::RunSignalFrameSelfCheck()
+                                              ? "[armv7] signal frame roundtrip ok"
+                                              : "[armv7] signal frame roundtrip FAILED");
                     cinux::print::Println(cinux::armv7::RunPerCpuSelfCheck()
                                               ? "[armv7] per-cpu ok"
                                               : "[armv7] per-cpu FAILED");
@@ -279,9 +240,10 @@ extern "C" [[noreturn]] void kmain() {
                             }
                         }
                     }
-                    cinux::print::Println(cinux::driver::usb::PrimaryHost() != nullptr
+                    cinux::print::Println(!cinux::driver::usb::Hosts().empty()
                                               ? "[armv7] ehci host running"
                                               : "[armv7] ehci absent");
+#if defined(CINUX_ARM_SELFTEST)
                     for (auto& host : usb_hosts) {
                         if (!host.present()) {
                             continue;
@@ -312,60 +274,21 @@ extern "C" [[noreturn]] void kmain() {
                             host.detach(seat);
                         }
                     }
+#endif
                     // The whole neutral walk — enumerate, configure,
                     // arm — lives in the class driver now; this lane
                     // only asks for its seat and keeps the verdict.
                     cinux::print::Println(cinux::driver::UsbKeyboard::self().init()
                                               ? "[armv7] ehci keyboard street ok"
                                               : "[armv7] ehci keyboard street FAILED");
-                    // The block street: the card's whole walk lives in
-                    // the driver; the probe only reads the first
-                    // sector back and names what it finds.
-                    if (cinux::driver::UsdhcHost::self().init(0x02190000UL)) {
-                        static unsigned char kMbr[512] = {};
-                        if (cinux::driver::UsdhcHost::self().read_blocks(
-                                cinux::driver::Lba{0},
-                                cinux::driver::BlockSpan{1}, kMbr)) {
-                            cinux::print::Println(
-                                kMbr[510] == 0x55 && kMbr[511] == 0xAA
-                                    ? "[armv7] usdhc card %llu sectors mbr 55AA"
-                                    : "[armv7] usdhc card %llu sectors mbr missing",
-                                cinux::driver::UsdhcHost::self().block_count());
-                            // The write street: the image is molded anew
-                            // on every build, so stamping a sector and
-                            // reading it back never spoils anything.
-                            static unsigned char kStamp[512] = {};
-                            for (unsigned i = 0; i < 512; ++i) {
-                                kStamp[i] = static_cast<unsigned char>(0xC0 ^ i);
-                            }
-                            if (cinux::driver::UsdhcHost::self().write_blocks(
-                                    cinux::driver::Lba{2},
-                                    cinux::driver::BlockSpan{1}, kStamp)) {
-                                static unsigned char kEcho[512] = {};
-                                cinux::print::Println(
-                                    cinux::driver::UsdhcHost::self().read_blocks(
-                                        cinux::driver::Lba{2},
-                                        cinux::driver::BlockSpan{1}, kEcho) &&
-                                            kEcho[0] == kStamp[0] &&
-                                            kEcho[511] == kStamp[511]
-                                        ? "[armv7] usdhc write readback ok"
-                                        : "[armv7] usdhc write readback FAILED");
-                            } else {
-                                cinux::print::Println(
-                                    "[armv7] usdhc write FAILED %u",
-                                    cinux::driver::UsdhcHost::self().last_fail());
-                            }
-                        } else {
-                            cinux::print::Println(
-                                "[armv7] usdhc read FAILED %u",
-                                cinux::driver::UsdhcHost::self().last_fail());
-                        }
-                    } else {
+                    if (!cinux::driver::UsdhcHost::self().init(0x02190000UL)) {
                         cinux::print::Println("[armv7] usdhc init FAILED %u",
-                                              cinux::driver::UsdhcHost::self()
-                                                  .last_fail());
+                                              cinux::driver::UsdhcHost::self().last_fail());
                     }
 #if defined(CINUX_ARM_SELFTEST)
+                    else {
+                        cinux::armv7::CheckStorage();
+                    }
                     cinux::print::Println(cinux::armv7::RunForkSelfCheck()
                                               ? "[armv7] fork clone ok"
                                               : "[armv7] fork clone FAILED");

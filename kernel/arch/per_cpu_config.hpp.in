@@ -1,0 +1,23 @@
+/**
+ * @file    per_cpu_config.hpp
+ * @brief   The per-CPU count and sizing knobs, published under a neutral
+ *          path.
+ *
+ * The build profile sets storage capacity, not the number of online CPUs.
+ *
+ * @author  Charliechen114514
+ * @date    2026-11-12
+ * @version 0.1
+ * @since   0.1.0
+ * @ingroup kernel_arch
+ * @copyright Copyright (c) 2026
+ */
+
+#pragma once
+
+namespace cinux::arch::per_cpu {
+
+constexpr unsigned int kMaxCpus = @CINUX_PER_CPU_SLOTS@;
+static_assert(kMaxCpus > 0);
+
+}  // namespace cinux::arch::per_cpu

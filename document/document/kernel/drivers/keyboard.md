@@ -85,7 +85,7 @@ RegisterInputDevices(
 
 ## 读者：控制台与桌面
 
-控制台那头的取键回调一轮扫三个来源，排在前头的是串口，注释说宿主环境里跑的时候人是在串口上打字的，然后才是 QEMU 监视器喂的 PS/2 键盘，收尾的是 USB 键盘。回显落在了文字控制台上，键怎么进终端的行编辑是 tty 的事，咱们这一页只认到取键为止。阻塞读的实现住在 `kernel/syscall/sys_read.cpp`，设备答 kWouldBlock 的时候调用任务让出 CPU 再试，非阻塞打开的描述符拿到的是 EAGAIN，桌面用的正是非阻塞这一路。
+控制台那头的取键回调一轮扫三个来源，排在前头的是串口，注释说宿主环境里跑的时候人是在串口上打字的，然后才是 QEMU 监视器喂的 PS/2 键盘，收尾的是 USB 键盘。回显落在了文字控制台上，键怎么进终端的行编辑是 tty 的事，咱们这一页只认到取键为止。阻塞读的实现住在 `kernel/syscall/io/sys_read.cpp`，设备答 kWouldBlock 的时候调用任务让出 CPU 再试，非阻塞打开的描述符拿到的是 EAGAIN，桌面用的正是非阻塞这一路。
 
 桌面 vesper 那头的入口是 `EvdevInput::open`，咱们跟着它进门：打开用的就是 `O_NONBLOCK`，紧跟着发出的一声问话是 `EVIOCGRAB`，注释说这一步尽力而为，就算独占落在了别人手里，打开的人也照读不误。独占在内核那头唤起的钩子把键盘的 `glyphs_live_` 翻成假，字形从此不再进控制台的队列，input_node.hpp 的简介把这句话放在了开头：独占了键盘，正是让控制台安静下来的那个安排。打字的人感觉不到底下还有控制台在听。
 
@@ -113,7 +113,7 @@ RegisterInputDevices(
 - `kernel/fs/devfs/input_node.hpp`、`input_node.cpp` — event0 与 event1 的落座、每次打开的 InputOpen
 - `kernel/fs/file_world.cpp` — 两条流的接线与 event1 的归属
 - `kernel/drivers/tty/console_tty.cpp` — 控制台的三路取键与回显
-- `kernel/syscall/sys_read.cpp` — 设备读的让出循环与非阻塞短路
+- `kernel/syscall/io/sys_read.cpp` — 设备读的让出循环与非阻塞短路
 - `third_party/vesper/src/host/evdev_input.hpp`、`evdev_input.cpp` — 打开、独占、翻译与 SYN_DROPPED 重建
 - `third_party/vesper/examples/fbdev_desktop.cpp` — 桌面的两路输入与键盘靠前
 - `test/unit/drivers/test_input.cpp`、`test/unit/drivers/test_input_node.cpp`、`test/kernel/drivers/test_keyboard.cpp` — 事件流、座位与注入字节的测试

@@ -9,7 +9,7 @@ import { collectSymbols, parseCompound } from './transform/symbols'
 import { groupFromCompound } from './transform/groups'
 import { computeCoverage } from './emit/coverage'
 
-export interface PipelineInput {
+interface PipelineInput {
   xmlDir: string
   projectRoot: string
   readdir?: (d: string) => string[]
@@ -17,7 +17,7 @@ export interface PipelineInput {
 
 export function runPipeline(input: PipelineInput): ApiBundle {
   const readdir = input.readdir ?? ((d: string) => readdirSync(d))
-  const { symbols } = collectSymbols(input.xmlDir, input.projectRoot)
+  const { symbols, byId } = collectSymbols(input.xmlDir, input.projectRoot)
 
   // 组:从 group__*.xml 收集,再把符号的 groups 字段按组文件补全
   // (符号的 groups 字段只在它定义所在的那个组文件里带了一次)
@@ -28,7 +28,7 @@ export function runPipeline(input: PipelineInput): ApiBundle {
     const compound = parseCompound(join(input.xmlDir, entry), input.projectRoot)
     const def = compound?.doxygen?.compounddef
     if (!def) continue
-    const g = groupFromCompound(def, symbols)
+    const g = groupFromCompound(def, byId)
     if (!g) continue
     groups.push(g)
     for (const id of g.symbolIds) {
@@ -55,12 +55,11 @@ export function runPipeline(input: PipelineInput): ApiBundle {
   }
 
   // referencedBy 归一:refid 命中符号表的显示限定名,并按名排序去重
-  const byIdAll = new Map(symbols.map(s => [s.id, s]))
   for (const s of symbols) {
     const seen = new Set<string>()
     const resolved: { id: string, name: string }[] = []
     for (const r of s.referencedBy) {
-      const target = byIdAll.get(r.id)
+      const target = byId.get(r.id)
       const name = target?.qualifiedName ?? r.name
       if (seen.has(name)) continue
       seen.add(name)
@@ -71,7 +70,7 @@ export function runPipeline(input: PipelineInput): ApiBundle {
   }
 
   const liveGroups = groups.filter(g => g.symbolIds.length > 0)
-  const coverage = computeCoverage(liveGroups, symbols)
+  const coverage = computeCoverage(liveGroups, byId)
 
   const groupOf = new Map<string, string>()
   for (const g of liveGroups) {

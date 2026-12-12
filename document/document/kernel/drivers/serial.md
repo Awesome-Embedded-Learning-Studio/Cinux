@@ -54,6 +54,6 @@ console.cpp 是串口今天最大的客户。它的 `put_char` 把字符交给�
 - `kernel/fs/devfs/fb_node.cpp` — 文字屏幕让位与收回的触发方
 - `kernel/drivers/tty/console_tty.hpp`、`console_tty.cpp` — 三路的取键、回显与让出
 - `kernel/boot/print.hpp` — 打印链走到 PutString 的那一截
-- `kernel/syscall/sys_reboot.cpp` — 断电之前的 Flush
+- `kernel/syscall/system/sys_reboot.cpp` — 断电之前的 Flush
 - `kernel/arch/x86_64/boot/early/console.hpp` — boot 世界的同表拷贝
 - `test/kernel/kernel/test_main.cpp` — ktest 世界的接线

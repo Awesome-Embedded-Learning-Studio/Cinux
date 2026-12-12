@@ -15,7 +15,7 @@
 #include "kernel/proc/sync.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 #include "kernel/syscall/uaccess.hpp"
 
 namespace cinux::proc::futex {
@@ -82,7 +82,7 @@ base::KernelError ParkOnWord(unsigned long long uaddr, unsigned int expected,
         if (present != expected) {
             return base::KernelError::kWouldBlock;
         }
-        if (deadline_ns != ~0ULL && cinux::syscall::MonotonicNanoseconds() >= deadline_ns) {
+        if (deadline_ns != ~0ULL && cinux::time::MonotonicNanoseconds() >= deadline_ns) {
             // The value held, but the deadline is already spent: no
             // park, no bucket seat, and the caller answers the clock.
             return base::KernelError::kTimedOut;
@@ -150,7 +150,7 @@ base::KernelError ParkKernelWord(unsigned long long uaddr, unsigned int expected
         if (kPresent != expected) {
             return base::KernelError::kWouldBlock;
         }
-        if (deadline_ns != ~0ULL && cinux::syscall::MonotonicNanoseconds() >= deadline_ns) {
+        if (deadline_ns != ~0ULL && cinux::time::MonotonicNanoseconds() >= deadline_ns) {
             return base::KernelError::kTimedOut;
         }
         kSelf->futex_uaddr  = uaddr;

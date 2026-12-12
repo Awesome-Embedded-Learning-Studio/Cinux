@@ -35,6 +35,7 @@
 #include "kernel/drivers/tty/console_tty.hpp"
 #include "kernel/fs/devfs/console_node.hpp"
 #include "kernel/fs/file_world.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/loader/elf_layout.hpp"
@@ -87,7 +88,7 @@ private:
 /// handing back the resolved view for the caller's own lookups.
 bool read_volume_file(const char* path, base::Own<unsigned char[]>& out, unsigned long& out_bytes,
                       fs::FsView& view) {
-    const base::Result<fs::FsView> kView = fs::FileWorld::self().resolve(path);
+    const base::Result<fs::FsView> kView = fs::kernel_vfs().resolve(path);
     if (!kView.ok()) {
         return false;
     }
@@ -251,12 +252,7 @@ bool seat_shell_task(proc::Task& parent) {
 
 void StartInitThread() {
     auto kernel_init = +[] {
-        // The root volume's door: one port adopted over the SATA host
-        // this lane owns. A lane with another block device hands its
-        // own port; the mount ladder above it is shared.
-        // A lane that already adopted its own tree (the arm bring-up
-        // mounted its card into the very world) needs no second mount:
-        // the seats below then answer over that tree.
+        // ARM mounts the card before starting this thread; never mount it twice.
         if (!fs::FileWorld::self().seated()) {
             unsigned long long (*wall_clock)() = nullptr;
             driver::BlockPort* const kRootPort = arch::MakeRootPort(&wall_clock);

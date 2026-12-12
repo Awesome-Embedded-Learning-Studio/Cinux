@@ -2,7 +2,8 @@
 #include "cinux/ptr.hpp"
 #include "e820/e820.hpp"
 #include "early/console.hpp"
-#include "early/print.hpp"
+#include "kernel/boot/print.hpp"
+#include "kernel/console/console.hpp"
 #include "kernel/boot/boot_info.hpp"
 #include "kernel/boot/image_header.hpp"
 #include "layout.hpp"
@@ -25,6 +26,14 @@ asm(".section .text.boot, \"ax\"\n"
     "0: hlt\n"              // And that is always the hlt
     "   jmp 0b\n"
     ".text\n");
+
+// Stage 2 links the same formatter as the kernel, but only the real-mode UART sink.
+void cinux::console::PutString(const char* text, bool newline) {
+    boot_early::PutString(text);
+    if (newline) {
+        boot_early::PutChar('\n');
+    }
+}
 
 namespace {
 using namespace cinux::base;

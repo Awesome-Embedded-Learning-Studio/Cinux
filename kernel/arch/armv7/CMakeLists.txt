@@ -7,19 +7,7 @@
 # second one, so a production boot carries neither their code nor their
 # console noise.
 
-add_custom_command(
-    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/font_blob.o
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/assets/font.psf
-            ${CMAKE_CURRENT_BINARY_DIR}/font.psf
-    COMMAND ${CMAKE_OBJCOPY} -I binary -O elf32-littlearm -B arm
-            --rename-section .data=.rodata.font
-            --redefine-sym _binary_font_psf_start=g_font_psf_start
-            --redefine-sym _binary_font_psf_end=g_font_psf_end
-            --set-section-flags .rodata.font=alloc,load,readonly,data
-            font.psf
-            font_blob.o
-    DEPENDS ${CMAKE_SOURCE_DIR}/assets/font.psf
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+cinux_kernel_font(elf32-littlearm arm)
 
 set(ARM_CORE_SOURCES
     start.S
@@ -31,70 +19,69 @@ set(ARM_CORE_SOURCES
     irq.cpp
     vectors.S
     context_switch.S
-    task_switch.cpp
     user_entry.S
     faults.cpp
     exception_dispatch.cpp
+    frame_bridge.cpp
+    signal_frame.cpp
     svc.cpp
     lcdif.cpp
     entropy.cpp
     uart_input.cpp
     ${CMAKE_SOURCE_DIR}/kernel/mm/demand.cpp
     ${CMAKE_SOURCE_DIR}/kernel/loader/loader.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_close.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_getpid.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_getppid.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_lseek.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_open.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/fd/sys_close.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/fd/sys_lseek.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_open.cpp
     ${CMAKE_SOURCE_DIR}/kernel/arch/armv7/fork_resume.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_fork.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_clone.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_wait.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_yield.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_fork.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_clone.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_wait.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_yield.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/fork.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/clone.cpp
     ${CMAKE_SOURCE_DIR}/kernel/arch/armv7/user_access.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_read.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_exec.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_brk.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_mmap.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_mprotect.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_stat.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_stat_record.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_statx.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_ppoll.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/wait_time.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/io/sys_read.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_exec.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/mm/sys_brk.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/mm/sys_mmap.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/mm/sys_mprotect.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/stat/sys_stat.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/stat/sys_stat_record.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/stat/sys_statx.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/ipc/sys_ppoll.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/time/wait_time.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/fault_resolve.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_pgrp.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_pipe.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_kill.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_signal.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_id.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_uname.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_getcwd.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_getrandom.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_prlimit.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_readlink.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_itimer.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_sendfile.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_msync.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_pgrp.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/ipc/sys_pipe.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/signal/sys_kill.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/signal/sys_signal.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_id.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/system/sys_uname.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_getcwd.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/system/sys_getrandom.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_prlimit.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_readlink.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/time/sys_itimer.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/io/sys_sendfile.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/mm/sys_msync.cpp
     ${CMAKE_SOURCE_DIR}/kernel/fs/pipe.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_eventfd.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_openat.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_writev.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_set_tid_address.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_probe.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_fcntl.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_fstat.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_getdents.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_ioctl.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_write.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_positioned.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_utimensat.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_munmap.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/ipc/sys_eventfd.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_openat.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/io/sys_writev.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_set_tid_address.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/system/sys_probe.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/fd/sys_fcntl.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/stat/sys_fstat.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_getdents.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/fd/sys_ioctl.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/io/sys_write.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/io/sys_positioned.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_utimensat.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/mm/sys_munmap.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/uaccess.cpp
     ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_common.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_path.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_path.cpp
     ${CMAKE_SOURCE_DIR}/kernel/loader/elf_layout.cpp
     ${CMAKE_SOURCE_DIR}/kernel/loader/entry_picture.cpp
     ${CMAKE_SOURCE_DIR}/kernel/loader/exec_arguments.cpp
@@ -102,8 +89,9 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/loader/program_seat.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/framebuffer/framebuffer.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/device/device.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial/serial.cpp
+    platform/serial.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/usb/ehci.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/usb/hcd.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/usb/usb_device.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/usb/usb_keyboard.cpp
     ${CMAKE_SOURCE_DIR}/kernel/drivers/usb/usb_tablet.cpp
@@ -132,7 +120,6 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/input/event_stream.cpp
     fdt.cpp
     firmware.cpp
-    vmm_bringup.cpp
     assert_hook.cpp
     user_fs.cpp
     user_seat.cpp
@@ -161,6 +148,9 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/fs/file_world.cpp
     ${CMAKE_SOURCE_DIR}/kernel/init/init_thread.cpp
     ${CMAKE_SOURCE_DIR}/kernel/fs/vfs.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/fs/fs_context.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/fs/permissions.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/proc/credentials.cpp
     ${CMAKE_SOURCE_DIR}/kernel/fs/file_lock.cpp
     ${CMAKE_SOURCE_DIR}/kernel/fs/ramfs/ramfs.cpp
     ${CMAKE_SOURCE_DIR}/kernel/fs/procfs/procfs.cpp
@@ -170,16 +160,19 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/proc/signals.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/signal_trampoline.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/futex.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_futex.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/ipc/sys_futex.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/task_runtime.cpp
     ${CMAKE_SOURCE_DIR}/kernel/proc/sched_class.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_clock.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_chdir.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_sigtimedwait.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_access.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_socket.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_exit.cpp
-    ${CMAKE_SOURCE_DIR}/kernel/syscall/sys_nanosleep.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/boot/print.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/arch/armv7/platform/clock.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/time/clock.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/time/sys_clock.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_chdir.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/signal/sys_sigtimedwait.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/fs/path/sys_access.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/ipc/sys_socket.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/proc/sys_exit.cpp
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/time/sys_nanosleep.cpp
     ${CMAKE_SOURCE_DIR}/kernel/mm/vma.cpp
     ${CMAKE_SOURCE_DIR}/base/src/parse.cpp
     ${CMAKE_SOURCE_DIR}/base/src/path.cpp
@@ -194,8 +187,9 @@ set(ARM_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/lib/freestanding.cpp)
 
 add_library(arm_core OBJECT ${ARM_CORE_SOURCES})
-set_target_properties(arm_core PROPERTIES POSITION_INDEPENDENT_CODE OFF)
-target_compile_options(arm_core PRIVATE
+# Compile the entry and the shared objects with the same ABI and freestanding flags.
+add_library(arm_compile INTERFACE)
+target_compile_options(arm_compile INTERFACE
     -mcpu=cortex-a7
     -marm
     -mfloat-abi=hard
@@ -209,37 +203,26 @@ target_compile_options(arm_core PRIVATE
     -O2
     -g)
 
-target_link_libraries(arm_core PRIVATE cinux_warnings)
+target_link_libraries(arm_compile INTERFACE cinux_warnings cinux_generated_headers)
 
-target_include_directories(arm_core PRIVATE
-    ${CMAKE_BINARY_DIR}/generated
+target_include_directories(arm_compile INTERFACE
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/base/include)
+
+target_link_libraries(arm_core PRIVATE arm_compile)
+set_target_properties(arm_core PROPERTIES POSITION_INDEPENDENT_CODE OFF)
 
 # Both images share the core objects and add their own entry and extras.
 # ARGN is the list of sources only one image needs.
 function(add_arm_image target output_name)
     add_executable(${target}
         kmain.cpp
+        vmm_bringup.cpp
         ${ARGN}
         $<TARGET_OBJECTS:arm_core>
         ${CMAKE_CURRENT_BINARY_DIR}/font_blob.o)
 
-    target_compile_options(${target} PRIVATE
-        -mcpu=cortex-a7
-        -marm
-        -mfloat-abi=hard
-        -mfpu=vfpv4
-        -ffreestanding
-        -fno-exceptions
-        -fno-rtti
-        -fno-pie
-        -fno-stack-protector
-        -fno-threadsafe-statics
-        -O2
-        -g)
-
-    target_link_libraries(${target} PRIVATE cinux_warnings gcc)
+    target_link_libraries(${target} PRIVATE arm_compile gcc)
 
     target_link_options(${target} PRIVATE
         -nostdlib
@@ -251,11 +234,6 @@ function(add_arm_image target output_name)
         -Wl,-z,noexecstack
         -Wl,--no-warn-rwx-segments)
 
-    target_include_directories(${target} PRIVATE
-        ${CMAKE_BINARY_DIR}/generated
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/base/include)
-
     set_target_properties(${target} PROPERTIES
         OUTPUT_NAME "${output_name}"
         SUFFIX ".elf"
@@ -263,54 +241,34 @@ function(add_arm_image target output_name)
 endfunction()
 
 add_arm_image(arm_image arm)
-add_arm_image(arm_selftest arm-selftest selfcheck.cpp seat_probe.cpp seat_prog.S)
+add_arm_image(arm_selftest arm-selftest
+    selftest/selfcheck.cpp
+    selftest/devices.cpp
+    selftest/task_switch.cpp
+    selftest/seat_probe.cpp
+    selftest/seat_prog.S)
 target_compile_definitions(arm_selftest PRIVATE CINUX_ARM_SELFTEST=1)
 
-# The board's device tree: a minimal blob the lane loads at a fixed address.
-find_program(CINUX_DTC dtc)
-if(NOT CINUX_DTC)
-    message(FATAL_ERROR "armv7 lane: dtc not found in PATH")
-endif()
-add_custom_command(
-    OUTPUT ${CINUX_ARM_DTB}
-    COMMAND ${CINUX_DTC} -I dts -O dtb -o ${CINUX_ARM_DTB}
-            ${CMAKE_CURRENT_SOURCE_DIR}/qemu.dts
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qemu.dts
-    COMMENT "Compiling the bring-up device tree")
-add_custom_target(arm_dtb DEPENDS ${CINUX_ARM_DTB})
+# A successful link alone cannot tell whether probes leaked into the init image.
+add_test(NAME arm_image_isolation
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+            -DPRODUCTION=$<TARGET_FILE:arm_image> -DSELFTEST=$<TARGET_FILE:arm_selftest>
+            -P ${CMAKE_SOURCE_DIR}/cmake/test/arm_image_isolation.cmake)
 
-# The full-boot door: the same image, but the firmware words say
-# kernel_init takes over and pid 1 climbs the card's /sbin/init.
-add_custom_command(
-    OUTPUT ${CINUX_ARM_INIT_DTB}
-    COMMAND ${CINUX_DTC} -I dts -O dtb -o ${CINUX_ARM_INIT_DTB}
-            ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init.dts
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init.dts
-    COMMENT "Compiling the full-boot device tree")
-add_custom_target(arm_init_dtb DEPENDS ${CINUX_ARM_INIT_DTB})
+# Consumers read the selected file from its producer instead of rebuilding paths.
+find_program(CINUX_DTC dtc REQUIRED)
+function(add_arm_dtb target source output)
+    set(blob "${CMAKE_BINARY_DIR}/${output}")
+    add_custom_command(OUTPUT "${blob}"
+        COMMAND ${CINUX_DTC} -I dts -O dtb -o "${blob}" "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" VERBATIM)
+    add_custom_target(${target} DEPENDS "${blob}")
+    set_property(TARGET ${target} PROPERTY CINUX_DTB "${blob}")
+endfunction()
 
-# The GUI door's firmware words: the same full-boot tree with
-# CINUX_SESSION=gui in the environment, so the shared desktop script
-# lights the desk. run_gui mounts this variant; the text lane keeps the
-# plain one.
-add_custom_command(
-    OUTPUT ${CINUX_ARM_INIT_GUI_DTB}
-    COMMAND ${CINUX_DTC} -I dts -O dtb -o ${CINUX_ARM_INIT_GUI_DTB}
-            ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init-gui.dts
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init-gui.dts
-    COMMENT "Compiling the GUI device tree")
-add_custom_target(arm_init_gui_dtb DEPENDS ${CINUX_ARM_INIT_GUI_DTB})
-
-# The desk check's session: the same full boot, with the trace variant
-# that makes vesper print its input and pty activity on the serial line.
-add_custom_command(
-    OUTPUT ${CINUX_ARM_INIT_GUI_TRACE_DTB}
-    COMMAND ${CINUX_DTC} -I dts -O dtb -o ${CINUX_ARM_INIT_GUI_TRACE_DTB}
-            ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init-gui-trace.dts
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qemu-init-gui-trace.dts
-    COMMENT "Compiling the GUI trace device tree")
-add_custom_target(arm_init_gui_trace_dtb DEPENDS ${CINUX_ARM_INIT_GUI_TRACE_DTB})
-add_dependencies(arm_image arm_init_gui_dtb)
-add_dependencies(arm_image arm_init_dtb)
-add_dependencies(arm_image arm_dtb)
+add_arm_dtb(arm_dtb qemu.dts armv7-qemu.dtb)
+add_arm_dtb(arm_init_dtb qemu-init.dts armv7-init.dtb)
+add_arm_dtb(arm_init_gui_dtb qemu-init-gui.dts armv7-init-gui.dtb)
+add_arm_dtb(arm_init_gui_trace_dtb qemu-init-gui-trace.dts armv7-init-gui-trace.dtb)
+add_dependencies(arm_image arm_init_gui_dtb arm_init_dtb arm_dtb)
 add_dependencies(arm_selftest arm_dtb)

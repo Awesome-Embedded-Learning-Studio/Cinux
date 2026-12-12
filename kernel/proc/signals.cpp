@@ -1,10 +1,6 @@
 #include "kernel/proc/signals.hpp"
-#if defined(__arm__)
-#include "kernel/arch/armv7/signal_frame.hpp"
 
-#endif
-
-#include "cinux/byte_order.hpp"
+#include "kernel/arch/signal_delivery.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/mm/layout.hpp"
@@ -13,9 +9,21 @@
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
 #include "kernel/syscall/syscall.hpp"
-#include "kernel/syscall/uaccess.hpp"
 
 namespace cinux::proc {
+
+cinux::base::Shared<SignalState> CloneSignalState(const SignalState& source) {
+    cinux::base::Shared<SignalState> copy = cinux::base::MakeShared<SignalState>();
+    if (!copy.holds()) {
+        return copy;
+    }
+    for (unsigned long slot = 0; slot < cinux::syscall::kSignalCount; ++slot) {
+        copy->actions[slot] = source.actions[slot];
+    }
+    copy->blocked = source.blocked;
+    return copy;
+}
+
 
 namespace {
 
@@ -39,33 +47,6 @@ void apply_handler_mask(Task& self, const SigAction& action, int number) {
         self.signals->blocked = self.signals->blocked | bit_for(number);
     }
 }
-
-#if !defined(__arm__)
-/// Preserve the interrupted function's red zone as well as alignment
-/// slack, the saved context and the handler's return address.
-constexpr unsigned long long kRedZoneBytes  = 128;
-constexpr unsigned long long kDeliveryBytes = kRedZoneBytes + 15 + sizeof(SigReturnContext) + 8;
-
-/**
- * @brief         Whether the delivery may write its context under rsp.
- * @param[in]     rsp   The interrupted user stack pointer.
- * @return        true when the whole delivery footprint fits inside
- *                the registered stack window.
- * @note          The window check is the overflow answer: a stack so
- *                shallow it cannot hold a signal frame is a task about
- *                to die anyway, and refusing here keeps the kernel from
- *                writing outside its own bookkeeping.
- * @since         0.1.0
- * @ingroup       kernel_proc
- */
-bool stack_holds_delivery(unsigned long long rsp) {
-    const Task* const kSelf = Scheduler::self().current();
-    return rsp >= kDeliveryBytes && kSelf != nullptr && kSelf->vmas.holds() &&
-           (kSelf->vmas->stack_contains(rsp - kDeliveryBytes, kDeliveryBytes) ||
-            (OnSignalStack(*kSelf, rsp - 1) && OnSignalStack(*kSelf, rsp - kDeliveryBytes)));
-}
-
-#endif
 
 /**
  * @brief         The lowest unblocked pending signal, zero when none.
@@ -105,155 +86,17 @@ void die_by_signal(int number) {
     Scheduler::self().exit_current(static_cast<long long>(number));
 }
 
-/**
- * @brief         Build the handler's user stack and point the frame at it.
- * @param[in,out] frame   The frame the task would return on.
- * @param[in]     number   The signal being delivered.
- * @param[in]     act      The installed action.
- * @param[in]     blocked_before   The mask as it stood before delivery.
- * @return        true when the frame was rewritten.
- * @note          The layout under the interrupted red zone, low to high:
- *                the return address, then the context itself. The frame
- *                then reads like a call just happened: the stack
- *                pointer rests on the return slot (eight mod sixteen,
- *                as the ABI demands after a call), rcx carries the
- *                handler, rdi the signal number. The handler's ret
- *                lands on the return word — the action's own restorer
- *                when SA_RESTORER promised one, the kernel trampoline
- *                page otherwise — with the context itself as rsp.
- *                Nothing saved below the return address may survive an
- *                ordinary handler's pushes.
- * @since         0.1.0
- * @ingroup       kernel_proc
- */
-bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
-                         const SigSet& blocked_before, const PendingSignal& details) {
-    const Task*              self              = Scheduler::self().current();
-    const bool               already_alternate = OnSignalStack(*self, frame.user_rsp);
-    const unsigned long long top =
-        (act.flags & syscall::kSaOnstack) != 0 && self->signal_stack.size != 0 && !already_alternate
-            ? self->signal_stack.pointer + self->signal_stack.size
-            : frame.user_rsp;
-#if defined(__arm__)
-    const bool realtime = (act.flags & syscall::kSaSiginfo) != 0;
-    const unsigned long prefix = realtime ? 0 : 128;
-    const unsigned long bytes = sizeof(arch::ArmSignalFrame) - prefix;
-    const unsigned long context  = (top - bytes) & ~7UL;
-    if (top < bytes || !self->vmas.holds() ||
-        !(self->vmas->stack_contains(context, bytes) ||
-          (OnSignalStack(*self, context) && OnSignalStack(*self, context + bytes - 1))))
-        return false;
-    arch::ArmSignalFrame image{};
-    arch::SaveSignalRegisters(frame, image);
-    image.info[0] = number;
-    image.info[2]  = static_cast<unsigned int>(details.code);
-    image.info[3]  = details.pid;
-    image.info[4]  = details.uid;
-    image.info[5]  = static_cast<unsigned int>(details.status);
-    image.stack[0] = static_cast<unsigned int>(self->signal_stack.pointer);
-    image.stack[1] = self->signal_stack.size == 0 ? 2 : already_alternate ? 1 : 0;
-    image.stack[2] = static_cast<unsigned int>(self->signal_stack.size);
-    image.oldmask = static_cast<unsigned int>(blocked_before.raw);
-    image.mask[0] = static_cast<unsigned int>(blocked_before.raw);
-    image.mask[1] = static_cast<unsigned int>(blocked_before.raw >> 32);
-    if (!syscall::uaccess::CopyToUser(context,
-            reinterpret_cast<const unsigned char*>(&image) + prefix, bytes)) return false;
-    const unsigned long restorer = (act.flags & syscall::kSaRestorer) != 0
-        ? act.restorer : SignalTrampolineAddress() + (realtime ? 0 : 8);
-    frame.user_rsp = context;
-    frame.rbp = (frame.rbp & 0xFFFFFFFF00000000ULL) | restorer;
-    frame.rcx = act.handler;
-    // Handler entry selects ARM/Thumb independently of the interrupted code.
-    frame.r11 &= ~0x0700FC20ULL;  // J, IT and T
-    frame.rax = number;
-    frame.rdi = number;
-    frame.rsi = context;
-    frame.rdx = context + 128;
-    return true;
-#else
-    if (!stack_holds_delivery(top)) {
-        return false;
-    }
-    const unsigned long long kContext = (top - kRedZoneBytes - sizeof(SigReturnContext)) & ~0xFULL;
-    const unsigned long long kReturnSlot = kContext - 8;
-    SigReturnContext         image{};
-    image.user_rsp    = frame.user_rsp;
-    image.rcx         = frame.rcx;
-    image.r11         = frame.r11;
-    image.rax         = frame.rax;
-    image.rdi         = frame.rdi;
-    image.rsi         = frame.rsi;
-    image.rdx         = frame.rdx;
-    image.r10         = frame.r10;
-    image.r8          = frame.r8;
-    image.r9          = frame.r9;
-    image.rbx         = frame.rbx;
-    image.rbp         = frame.rbp;
-    image.r12         = frame.r12;
-    image.r13         = frame.r13;
-    image.r14         = frame.r14;
-    image.r15         = frame.r15;
-    image.old_blocked = blocked_before;
-    image.reserved        = act.flags & syscall::kSaSiginfo;
-    auto& context         = image.context;
-    context.stack_pointer = self->signal_stack.pointer;
-    context.stack_size    = self->signal_stack.size;
-    context.stack_flags   = self->signal_stack.size == 0 ? 2 : already_alternate ? 1 : 0;
-    const unsigned long long registers[23] = {frame.r8,
-                                              frame.r9,
-                                              frame.r10,
-                                              frame.r11,
-                                              frame.r12,
-                                              frame.r13,
-                                              frame.r14,
-                                              frame.r15,
-                                              frame.rdi,
-                                              frame.rsi,
-                                              frame.rbp,
-                                              frame.rbx,
-                                              frame.rdx,
-                                              frame.rax,
-                                              frame.rcx,
-                                              frame.user_rsp,
-                                              frame.rcx,
-                                              frame.r11,
-                                              0x002B000000000023ULL,
-                                              0,
-                                              0,
-                                              blocked_before.raw,
-                                              0};
-    for (unsigned n = 0; n < 23; ++n) {
-        context.registers[n] = registers[n];
-    }
-    context.fpstate = kContext + offsetof(SigReturnContext, fpu);
-    context.mask[0] = blocked_before.raw;
-    base::WriteWord32(image.info, 0, static_cast<unsigned int>(number));
-    base::WriteWord32(image.info, 8, static_cast<unsigned int>(details.code));
-    base::WriteWord32(image.info, 16, details.pid);
-    base::WriteWord32(image.info, 20, details.uid);
-    base::WriteWord32(image.info, 24, static_cast<unsigned int>(details.status));
-    if (self->fpu_gate_depth != 0) {
-        image.fpu = self->entry_fpu;
-    } else {
-        arch::SaveFpu(image.fpu);
-    }
-    const unsigned long long kReturnAddress =
-        (act.flags & cinux::syscall::kSaRestorer) != 0 ? act.restorer : SignalTrampolineAddress();
-    if (!cinux::syscall::uaccess::CopyToUser(kContext, &image, sizeof(image)) ||
-        !cinux::syscall::uaccess::CopyToUser(kReturnSlot, &kReturnAddress,
-                                             sizeof(kReturnAddress))) {
-        return false;
-    }
-    frame.user_rsp = kReturnSlot;
-    frame.rcx      = act.handler;
-    frame.rdi      = static_cast<unsigned long long>(number);
-    frame.rax      = 0;
-    if ((act.flags & syscall::kSaSiginfo) != 0) {
-        frame.rsi = kContext + offsetof(SigReturnContext, info);
-        frame.rdx = kContext + offsetof(SigReturnContext, context);
-    }
-    return true;
-#endif
+bool frame_handler_entry(const Task& self, SyscallFrame& frame, int number, const SigAction& act,
+                         SigSet blocked_before, const PendingSignal& details) {
+    const bool already_alternate = OnSignalStack(self, frame.user_rsp);
+    const bool switch_stack = (act.flags & syscall::kSaOnstack) != 0 &&
+                              self.signal_stack.size != 0 && !already_alternate;
+    return arch::BuildSignalFrame(frame, {
+        .task = self, .number = number, .action = act, .blocked_before = blocked_before,
+        .details = details,
+        .top = switch_stack ? self.signal_stack.pointer + self.signal_stack.size : frame.user_rsp,
+        .already_alternate = already_alternate,
+    });
 }
 
 }  // namespace
@@ -261,6 +104,14 @@ bool frame_handler_entry(SyscallFrame& frame, int number, const SigAction& act,
 bool OnSignalStack(const Task& task, unsigned long long rsp) {
     return task.signal_stack.size != 0 && rsp >= task.signal_stack.pointer &&
            rsp - task.signal_stack.pointer < task.signal_stack.size;
+}
+
+bool SignalStackContains(const Task& task, unsigned long long start, unsigned long long bytes) {
+    if (bytes == 0 || start + bytes < start || !task.vmas.holds()) {
+        return false;
+    }
+    return task.vmas->stack_contains(start, bytes) ||
+           (OnSignalStack(task, start) && OnSignalStack(task, start + bytes - 1));
 }
 
 bool SignalCatchable(int number) {
@@ -450,7 +301,7 @@ bool DeliverPendingSignals(SyscallFrame& frame) {
             }
             continue;
         }
-        if (frame_handler_entry(frame, kNumber, action, kReturnMask, details)) {
+        if (frame_handler_entry(*kSelf, frame, kNumber, action, kReturnMask, details)) {
             apply_handler_mask(*kSelf, action, kNumber);
             rewrote = true;
         } else {

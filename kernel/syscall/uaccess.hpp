@@ -2,15 +2,8 @@
  * @file    uaccess.hpp
  * @brief   The one door kernel code crosses to touch user memory.
  *
- * Every byte the kernel moves between itself and a ring-3 address goes
- * through these two faces. The range half answers before any access
- * happens; the copy half runs inside the SMAP window on machines that
- * promised one, so the window never spans anything that blocks or
- * schedules. Until the exception table arrives, a copy from an
- * unmapped page faults like any other kernel access — the door does
- * not yet know how to apologize. The announcement only names the
- * faces; the door's body lives in its own translation unit, and the
- * hosted tests carry a shadow of it beside the range checks.
+ * Bounds checks run before the port-specific copy or atomic operation.
+ * Pointers are passed as raw syscall words, even on 32-bit targets.
  *
  * @author  Charliechen114514
  * @date    2026-10-23
@@ -22,7 +15,7 @@
 
 #pragma once
 
-#include "kernel/syscall/syscall_internal.hpp"
+#include "kernel/syscall/user_range.hpp"
 
 namespace cinux::syscall::uaccess {
 

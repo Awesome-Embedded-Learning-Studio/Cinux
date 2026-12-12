@@ -83,7 +83,7 @@ Semaphore 的单元是可以攒的，一次性的完成怎么办，咱们把它�
 
 用户态的线程要互斥，咱们不能把内核的 Mutex 递出去，futex 的思路是把无竞争的路径整个留在用户态，分胜负靠的是一个字的原子操作，这是 futex 机制的通用设计，只有真的起了争用、真的要睡的时候才进内核。内核这一侧管的是两件事，头一件的活是把任务停在这个字上，另一件是把停着的任务叫起来。
 
-系统调用的入口是 202 号，咱们把三个参数认一认。`kernel/syscall/syscall.hpp` 里 kFutex 的注释把形状写成了 `futex(uaddr, op, val)`，三个参数走的寄存器是 rdi、rsi、rdx。`kernel/syscall/sys_futex.cpp` 里实现的处理只有两个操作号，两个操作号的名字是 kFutexWait 与 kFutexWake，它们的值分别是 0 和 1，操作号里混进的 PRIVATE 标志位按 128 掩掉，私有和共享在这个实现里走的是同一条路。对齐的检查打头，uaddr 不是四字节对齐的答 -kEinval。WAIT 分支查的是用户地址可读，不可读的话答 -kEfault，然后的事是进 WaitOnUserWord。那个词的当前值不等于期望值的话，调用者拿回的是 kWouldBlock，到了系统调用的边界就翻成 -kEagain，用户态的快速路径就在这里落空回退。WAKE 分支也要过用户地址可读的检查，不可读的话同样答 -kEfault，然后调的是 WakeUserWord，叫醒多少个人由 val 说了算，函数把实际叫醒的个数返回去，系统调用交回去的就是这个数，别的操作号的答案一律是 -kEnosys。
+系统调用的入口是 202 号，咱们把三个参数认一认。`kernel/arch/x86_64/syscall_numbers.hpp` 里 kFutex 的注释把形状写成了 `futex(uaddr, op, val)`，三个参数走的寄存器是 rdi、rsi、rdx。`kernel/syscall/ipc/sys_futex.cpp` 里实现的处理只有两个操作号，两个操作号的名字是 kFutexWait 与 kFutexWake，它们的值分别是 0 和 1，操作号里混进的 PRIVATE 标志位按 128 掩掉，私有和共享在这个实现里走的是同一条路。对齐的检查打头，uaddr 不是四字节对齐的答 -kEinval。WAIT 分支查的是用户地址可读，不可读的话答 -kEfault，然后的事是进 WaitOnUserWord。那个词的当前值不等于期望值的话，调用者拿回的是 kWouldBlock，到了系统调用的边界就翻成 -kEagain，用户态的快速路径就在这里落空回退。WAKE 分支也要过用户地址可读的检查，不可读的话同样答 -kEfault，然后调的是 WakeUserWord，叫醒多少个人由 val 说了算，函数把实际叫醒的个数返回去，系统调用交回去的就是这个数，别的操作号的答案一律是 -kEnosys。
 
 内核里的等待结构在 `kernel/proc/futex.cpp`，整张表的容量是 256 个桶，桶号的算式是 `(uaddr >> 2) & 255`，按字的粒度摊开。整张表只有一把 Spinlock 的门，futex.cpp 的注释给出了理由：一个核的手里从来不会同时握着两个桶，这样 lockdep 那边的锁序故事永远只有一把锁，锁序的描述就简单了。桶里挂的是 futex_wait_link，跟锁族的 sync_wait_link 是两个节点，各自的链互不干扰。停车走的是 ParkOnWord，还是咱们熟悉的配方，开场的那道工序还是 IrqGuard，门锁里核对的是 present 与 expected，不等的话答 kWouldBlock，等就把 uaddr 记进任务的 futex_uaddr、入桶、prepare_to_wait，放锁之后的切换照旧是 schedule_blocked。唤醒走的是 WakeUserWord，扫桶的动作发生在门锁的里面，只叫醒 futex_uaddr 与目标地址严格相等的任务，同桶里别的字上的等待者不受牵连，因为入桶时记的就是精确的地址。锁族的成套纪律在这里一样有效，持着门锁睡觉是 Check 级的错误，等待链的移交语义也照旧。
 
@@ -102,6 +102,6 @@ EnableIrqAndHalt 是成对的动作“开中断再停住”，它跟锁的关系
 - `kernel/proc/sync.hpp`、`kernel/proc/sync.cpp` — Spinlock、SpinLedger、DefaultSpinLedger、Mutex、Semaphore、Completion
 - `kernel/proc/lockdep.hpp`、`kernel/proc/lockdep.cpp` — LockOrder 锁序图、held 链、dump 打印桥
 - `kernel/proc/futex.hpp`、`kernel/proc/futex.cpp` — futex 桶表、ParkOnWord、WaitOnUserWord、WakeUserWord、ClearTidWord
-- `kernel/syscall/sys_futex.hpp`、`kernel/syscall/sys_futex.cpp` — 202 号系统调用、WAIT 与 WAKE 两个操作号
+- `kernel/syscall/ipc/sys_futex.hpp`、`kernel/syscall/ipc/sys_futex.cpp` — 202 号系统调用、WAIT 与 WAKE 两个操作号
 - `kernel/proc/scheduler.hpp`、`kernel/proc/scheduler.cpp` — prepare_to_wait、schedule_blocked、block_current、unblock 与停车许可检查
 - `kernel/arch/x86_64/irq_guard.hpp` — SaveAndDisableIrq、RestoreIrq、IrqGuard、EnableIrqAndHalt

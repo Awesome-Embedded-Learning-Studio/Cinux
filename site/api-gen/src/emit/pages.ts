@@ -9,9 +9,10 @@
 
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ApiBundle, ApiSymbol } from '../model/symbol'
+import type { ApiBundle, ApiGroup, ApiSymbol } from '../model/symbol'
 import { richGroupPage } from './group-rich'
-import { esc } from './sections'
+import type { ApiRepo } from './links'
+import { esc, text } from './sections'
 import { mathGroupPage } from './math-page'
 
 const SECTIONS: { match: (g: string) => boolean, title: string, blurb: string }[] = [
@@ -37,8 +38,16 @@ const SECTIONS: { match: (g: string) => boolean, title: string, blurb: string }[
   },
 ]
 
+function moduleNav(prev?: ApiGroup, next?: ApiGroup): string {
+  if (!prev && !next) return ''
+  const lines = ['', '<nav class="api-module-nav" aria-label="相邻 API 模块">', '']
+  if (prev) lines.push(`<a href="../${prev.name}/"><span>← 上一模块</span><strong>${text(prev.title)}</strong></a>`)
+  if (next) lines.push(`<a href="../${next.name}/"><span>下一模块 →</span><strong>${text(next.title)}</strong></a>`)
+  lines.push('', '</nav>', '')
+  return lines.join('\n')
+}
 
-function homePage(bundle: ApiBundle): string {
+function homePage(bundle: ApiBundle, byId: ReadonlyMap<string, ApiSymbol>): string {
   const lines: string[] = []
   lines.push('---')
   lines.push('title: API 参考')
@@ -51,7 +60,6 @@ function homePage(bundle: ApiBundle): string {
 
   // 每组只归第一个匹配的分区;分区说明保留为 md 文字,分组列表交给
   // ApiGroupExplorer 组件(卡片矩阵 + 即时筛选),数据内联 props
-  const byId = new Map(bundle.symbols.map(s => [s.id, s]))
   const sectionOf = new Map(bundle.groups.map(g => [g.name, SECTIONS.find(sec => sec.match(g.name))!]))
   for (const section of SECTIONS) {
     const groups = bundle.groups.filter(g => sectionOf.get(g.name) === section)
@@ -84,9 +92,9 @@ function homePage(bundle: ApiBundle): string {
   return lines.join('\n')
 }
 
-export interface PageEmitOptions {
+interface PageEmitOptions {
   outDir: string
-  repo: { owner: string, repo: string, branch: string }
+  repo: ApiRepo
 }
 
 /** @since 版本时间线页:每个版本一节,列该版本引入的符号(按组聚合) */
@@ -200,16 +208,15 @@ export function emitPages(bundle: ApiBundle, opts: PageEmitOptions): string[] {
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'index.md')
     const members = group.symbolIds.map(id => byId.get(id)).filter((s): s is ApiSymbol => !!s)
-    const prev = i > 0 ? { title: ordered[i - 1].title, name: ordered[i - 1].name } : undefined
-    const next = i < ordered.length - 1 ? { title: ordered[i + 1].title, name: ordered[i + 1].name } : undefined
+    const context = { group, members, byId, repo: opts.repo }
     const page = group.name === 'base_math'
-      ? mathGroupPage(group, members, bundle.symbols, bundle.coverage.find(c => c.group === group.name), opts.repo, { prev, next })
-      : richGroupPage(group, members, bundle.symbols, bundle.coverage.find(c => c.group === group.name), opts.repo, { prev, next })
-    writeFileSync(file, page)
+      ? mathGroupPage(context, bundle.coverage.find(c => c.group === group.name)?.withBrief ?? 0)
+      : richGroupPage(context)
+    writeFileSync(file, page + moduleNav(ordered[i - 1], ordered[i + 1]))
     written.push(file)
   })
   const home = join(opts.outDir, 'index.md')
-  writeFileSync(home, homePage(bundle))
+  writeFileSync(home, homePage(bundle, byId))
   written.push(home)
   const versions = join(opts.outDir, 'versions.md')
   writeFileSync(versions, versionsPage(bundle))

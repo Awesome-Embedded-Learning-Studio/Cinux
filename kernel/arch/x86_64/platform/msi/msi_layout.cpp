@@ -27,6 +27,12 @@ namespace cinux::driver::msi {
 
 namespace {
 
+/// @brief The MSI capability's id in a capability list.
+constexpr uint8_t kMsiCapId = 0x05;
+
+/// @brief The MSI-X capability's id in a capability list.
+constexpr uint8_t kMsixCapId = 0x11;
+
 /// @brief One configuration-space dword seen through the bit vocabulary.
 using ConfigWord = cinux::base::bit::BitMask<uint32_t>;
 

@@ -46,6 +46,15 @@ bool bytes_match(const void* where, const char* wanted, unsigned long length) {
                             reinterpret_cast<const unsigned char*>(wanted), length);
 }
 
+bool TableSumsToZero(const void* bytes, unsigned long length) {
+    const auto* const kBytes = static_cast<const unsigned char*>(bytes);
+    unsigned char     sum    = 0;
+    for (unsigned long index = 0; index < length; ++index) {
+        sum = static_cast<unsigned char>(sum + kBytes[index]);
+    }
+    return sum == 0;
+}
+
 const Rsdp* rsdp_at(unsigned long virt) {
     const auto* const kMaybe =
         reinterpret_cast<const Rsdp*>(virt);  // NOLINT(performance-no-int-to-ptr)
@@ -54,15 +63,7 @@ const Rsdp* rsdp_at(unsigned long virt) {
     }
     const unsigned long kFirst20 =
         sizeof(Rsdp{}.signature) + sizeof(uint8_t) + 6UL + sizeof(uint8_t) + sizeof(uint32_t);
-    const auto* const kBytes = reinterpret_cast<const unsigned char*>(kMaybe);
-    unsigned char     sum    = 0;
-    for (unsigned long index = 0; index < kFirst20; ++index) {
-        sum = static_cast<unsigned char>(sum + kBytes[index]);
-    }
-    if (sum != 0) {
-        return nullptr;
-    }
-    return kMaybe;
+    return TableSumsToZero(kMaybe, kFirst20) ? kMaybe : nullptr;
 }
 
 const Rsdp* scan_for_root(unsigned long virt, unsigned long bytes) {
@@ -75,15 +76,6 @@ const Rsdp* scan_for_root(unsigned long virt, unsigned long bytes) {
 }
 
 }  // namespace
-
-bool TableSumsToZero(const void* bytes, unsigned long length) {
-    const auto* const kBytes = static_cast<const unsigned char*>(bytes);
-    unsigned char     sum    = 0;
-    for (unsigned long index = 0; index < length; ++index) {
-        sum = static_cast<unsigned char>(sum + kBytes[index]);
-    }
-    return sum == 0;
-}
 
 const Rsdp* FindRootPointer() {
     const auto* const kSegmentBytes =

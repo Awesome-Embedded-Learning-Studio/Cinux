@@ -15,6 +15,7 @@
  */
 
 #include "kernel/arch/armv7/gic.hpp"
+#include "kernel/arch/armv7/isr.hpp"
 #include "kernel/arch/armv7/per_cpu.hpp"
 #include "kernel/arch/armv7/syscall_numbers.hpp"
 #include "kernel/arch/armv7/timer.hpp"
@@ -24,7 +25,7 @@
 #include "kernel/arch/armv7/uart_input.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace {
 
@@ -127,7 +128,7 @@ unsigned long c_seat_irq_door = 0;
 /// scheduler gets the same tick the x86 timer hands it.
 extern "C" cinux::arch::UserTrap* c_irq_trap_seated(cinux::arch::UserTrap* trap) {
     serve_interrupt();
-    cinux::proc::Scheduler::self().on_timer_tick(cinux::syscall::MonotonicNanoseconds());
+    cinux::proc::Scheduler::self().on_timer_tick(cinux::time::MonotonicNanoseconds());
     cinux::proc::Scheduler::self().maybe_preempt();
     return trap;
 }

@@ -82,7 +82,7 @@ def main():
         image = build / "boot" / "native-build.ext2"
         with log.open("wb") as serial:
             process = subprocess.Popen([
-                args.qemu, "-M", "mcimx6ul-evk",
+                args.qemu, "-accel", "tcg", "-M", "mcimx6ul-evk",
                 "-kernel", str(build / "kernel/arch/armv7/arm.elf"),
                 "-device", f"loader,file={build / 'armv7-init-gui.dtb'},addr=0x81000000,force-raw=on",
                 # snapshot=on: /scratch writes stay in this session's

@@ -1,19 +1,13 @@
 #include "api/syscall.hpp"
+#include "cinux/byte_order.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/syscall/syscall.hpp"
+#include "common/output.hpp"
 
 namespace {
 
 constexpr unsigned long kMaxLine  = 128;
 constexpr unsigned long kMaxWords = 16;
-
-unsigned long str_len(const char* text) {
-    unsigned long length = 0;
-    while (text[length] != '\0') {
-        ++length;
-    }
-    return length;
-}
 
 bool str_eq(const char* left, const char* right) {
     unsigned long i = 0;
@@ -23,10 +17,6 @@ bool str_eq(const char* left, const char* right) {
         }
     }
     return left[i] == right[i];
-}
-
-void put_text(const char* text) {
-    user::Write(1, text, str_len(text));
 }
 
 unsigned long read_line(char* line) {
@@ -70,31 +60,12 @@ unsigned long tokenize(char* line, char** words) {
     return count;
 }
 
-void put_decimal(unsigned long long value) {
-    char          digits[24];
-    unsigned long pos = 0;
-    if (value == 0) {
-        digits[0] = '0';
-        pos       = 1;
-    }
-    while (value > 0) {
-        digits[pos] = static_cast<char>('0' + (value % 10));
-        ++pos;
-        value /= 10;
-    }
-    char flipped[24];
-    for (unsigned long j = 0; j < pos; ++j) {
-        flipped[j] = digits[pos - 1 - j];
-    }
-    user::Write(1, flipped, pos);
-}
-
 void report_errno(const char* what, long long code) {
-    put_text(what);
-    put_text(" failed: errno ");
+    user::Put(what);
+    user::Put(" failed: errno ");
     const unsigned long kMagnitude = code < 0 ? -static_cast<unsigned long>(code) : 0;
-    put_decimal(kMagnitude);
-    put_text("\n");
+    user::PutUnsigned(kMagnitude);
+    user::Put("\n");
 }
 
 const char* or_root(const char* arg) {
@@ -109,30 +80,24 @@ void run_echo(unsigned long words, const char* const* argv) {
             break;
         }
     }
-    if (end == words) {
-        for (unsigned long i = 1; i < words; ++i) {
-            if (i > 1) {
-                put_text(" ");
-            }
-            put_text(argv[i]);
-        }
-        put_text("\n");
-        return;
-    }
-
-    const long long kFile = user::Open(argv[end + 1], cinux::syscall::kOpenCreat);
+    const bool      kRedirect = end != words;
+    const long long kFile =
+        kRedirect ? user::Open(argv[end + 1], cinux::syscall::kOpenCreat) : 1;
     if (kFile < 0) {
         report_errno("open", kFile);
         return;
     }
+    const auto kOutput = static_cast<unsigned long long>(kFile);
     for (unsigned long i = 1; i < end; ++i) {
         if (i > 1) {
-            user::Write(kFile, " ", 1);
+            user::Put(" ", kOutput);
         }
-        user::Write(kFile, argv[i], str_len(argv[i]));
+        user::Put(argv[i], kOutput);
     }
-    user::Write(kFile, "\n", 1);
-    user::Close(kFile);
+    user::Put("\n", kOutput);
+    if (kRedirect) {
+        user::Close(kOutput);
+    }
 }
 
 void run_ls(const char* arg) {
@@ -153,19 +118,17 @@ void run_ls(const char* arg) {
         }
         unsigned long walked = 0;
         while (walked + cinux::syscall::kDirent64NameAt <= static_cast<unsigned long>(kGot)) {
-            // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
-            const unsigned int kLow  = packed[walked + cinux::syscall::kDirent64LenAt];
-            // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
-            const unsigned int kHigh = packed[walked + cinux::syscall::kDirent64LenAt + 1];
-            const auto         kLen  = static_cast<unsigned short>(kLow | (kHigh << 8U));
-            if (walked + kLen > static_cast<unsigned long>(kGot)) {
+            const auto kLen =
+                cinux::base::ReadWord16(packed + walked, cinux::syscall::kDirent64LenAt);
+            if (kLen <= cinux::syscall::kDirent64NameAt ||
+                walked + kLen > static_cast<unsigned long>(kGot)) {
                 break;
             }
             const char* const kName =
                 reinterpret_cast<const char*>(packed + walked + cinux::syscall::kDirent64NameAt);
-            put_text(kName);
+            user::Put(kName);
             const unsigned char kType = packed[walked + cinux::syscall::kDirent64TypeAt];
-            put_text(kType == cinux::syscall::kDirentTypeDirectory ? "/\n" : "\n");
+            user::Put(kType == cinux::syscall::kDirentTypeDirectory ? "/\n" : "\n");
             walked += kLen;
         }
     }
@@ -226,8 +189,8 @@ void run_pwd() {
         report_errno("getcwd", kLen);
         return;
     }
-    put_text(path);
-    put_text("\n");
+    user::Put(path);
+    user::Put("\n");
 }
 
 void run_stat(const char* arg) {
@@ -238,21 +201,21 @@ void run_stat(const char* arg) {
         report_errno("stat", kAsked);
         return;
     }
-    put_text("  inode: ");
-    put_decimal(probed.ino);
-    put_text("\n   mode: ");
-    put_decimal(probed.mode);
-    put_text("\n  links: ");
-    put_decimal(probed.links);
-    put_text("\n   size: ");
-    put_decimal(probed.size);
-    put_text("\n  mtime: ");
-    put_decimal(probed.mtime);
-    put_text("\n");
+    user::Put("  inode: ");
+    user::PutUnsigned(probed.ino);
+    user::Put("\n   mode: ");
+    user::PutUnsigned(probed.mode);
+    user::Put("\n  links: ");
+    user::PutUnsigned(probed.links);
+    user::Put("\n   size: ");
+    user::PutUnsigned(probed.size);
+    user::Put("\n  mtime: ");
+    user::PutUnsigned(probed.mtime);
+    user::Put("\n");
 }
 
 void run_help() {
-    put_text(
+    user::Put(
         "commands: echo [text...] [> file], ls [dir], cat <file>, stat <path>, "
         "touch <file>, mkdir <dir>, rm <path>, cd [dir], pwd, run <prog>, "
         "help, yield, exit, poweroff\n");
@@ -260,49 +223,41 @@ void run_help() {
 
 void report_child(long long pid, int code) {
     const auto kStatus = static_cast<unsigned long long>(code);
-    put_text("[");
-    put_decimal(static_cast<unsigned long long>(pid));
+    user::Put("[");
+    user::PutUnsigned(static_cast<unsigned long long>(pid));
     if ((kStatus & 0xFFULL) != 0ULL) {
-        put_text("] killed by signal ");
-        put_decimal(kStatus & 0xFFULL);
+        user::Put("] killed by signal ");
+        user::PutUnsigned(kStatus & 0xFFULL);
     } else {
-        put_text("] exited with ");
-        put_decimal((kStatus >> 8ULL) & 0xFFULL);
+        user::Put("] exited with ");
+        user::PutUnsigned((kStatus >> 8ULL) & 0xFFULL);
     }
-    put_text("\n");
-}
-
-void put_signed(long long value) {
-    if (value < 0) {
-        put_text("-");
-        value = -value;
-    }
-    put_decimal(static_cast<unsigned long long>(value));
+    user::Put("\n");
 }
 
 void run_program(const char* path) {
     if (path == nullptr) {
-        put_text("run: need a program path\n");
+        user::Put("run: need a program path\n");
         return;
     }
     const long long kPid = user::Fork();
     if (kPid < 0) {
-        put_text("run: fork refused ");
-        put_signed(kPid);
-        put_text("\n");
+        user::Put("run: fork refused ");
+        user::PutSigned(kPid);
+        user::Put("\n");
         return;
     }
     if (kPid == 0) {
         user::Execve(path);
-        put_text("run: exec refused\n");
+        user::Put("run: exec refused\n");
         user::Exit(1);
     }
     int             code    = 0;
     const long long kReaped = user::Wait4(-1, &code);
     if (kReaped < 0) {
-        put_text("run: wait refused ");
-        put_signed(kReaped);
-        put_text("\n");
+        user::Put("run: wait refused ");
+        user::PutSigned(kReaped);
+        user::Put("\n");
         return;
     }
     report_child(kReaped, code);
@@ -310,7 +265,7 @@ void run_program(const char* path) {
 
 void run_yield() {
     user::Yield();
-    put_text("yielded and back\n");
+    user::Put("yielded and back\n");
 }
 
 void run_exit() {
@@ -318,18 +273,18 @@ void run_exit() {
 }
 
 void run_poweroff() {
-    put_text("cutting power through acpi\n");
+    user::Put("cutting power through acpi\n");
     const long long kOff = user::Reboot();
     if (kOff < 0) {
         report_errno("poweroff", kOff);
     }
-    put_text("machine still standing; firmware ignored the sleep word\n");
+    user::Put("machine still standing; firmware ignored the sleep word\n");
 }
 
 void run_unknown(const char* word) {
-    put_text("unknown command: ");
-    put_text(word);
-    put_text("\n");
+    user::Put("unknown command: ");
+    user::Put(word);
+    user::Put("\n");
 }
 
 void dispatch(unsigned long      words,
@@ -374,11 +329,11 @@ void dispatch(unsigned long      words,
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 extern "C" void UserMain() {
-    put_text("cinux shell - type 'help'\n");
+    user::Put("cinux shell - type 'help'\n");
     char  line[kMaxLine];
-    char* words[kMaxWords];
+    char* words[kMaxWords + 1];  // tokenize appends a null pointer even on a full line.
     for (;;) {
-        put_text("cinux> ");
+        user::Put("cinux> ");
         if (read_line(line) == 0) {
             continue;
         }

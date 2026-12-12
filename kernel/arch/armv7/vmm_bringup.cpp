@@ -1,7 +1,7 @@
 /**
  * @file    vmm_bringup.cpp
  * @brief   The armv7 side of the memory subsystem's bring-up: build the
- *          first-level table, wire the demo second level, turn the MMU on.
+ *          first-level table, reserve the heap window and turn the MMU on.
  *
  * The shared walk does the per-page work; this file owns the shapes the
  * walk cannot know: which sections are device memory, which are RAM from
@@ -16,6 +16,9 @@
  */
 
 #include "kernel/mm/vmm.hpp"
+#if defined(CINUX_ARM_SELFTEST)
+#include "kernel/arch/armv7/selftest/selfcheck.hpp"
+#endif
 
 #include <cstdint>
 
@@ -40,9 +43,11 @@ using cinux::arch::page::Entry;
 
 /// One section descriptor per MiB; the table must be 16 KiB aligned.
 alignas(16384) Entry g_l1[4096];
+#if defined(CINUX_ARM_SELFTEST)
 /// The demo window's second level.
 alignas(1024) Entry g_l2[256];
 alignas(4096) unsigned char g_demo_page[4096];
+#endif
 
 unsigned long g_root = 0;
 
@@ -129,6 +134,7 @@ const cinux::boot::BootInfo* BringUpAddressSpace(const cinux::boot::BootInfo& ha
             g_l1[window >> 20U] = Entry{static_cast<std::uint32_t>(window) | kNormalTerms};
         }
     }
+#if defined(CINUX_ARM_SELFTEST)
     // The demo window: one second-level table with one small page.
     for (unsigned long index = 0; index < 256; ++index) {
         g_l2[index] = Entry{0};
@@ -138,6 +144,7 @@ const cinux::boot::BootInfo* BringUpAddressSpace(const cinux::boot::BootInfo& ha
         cinux::arch::page::kUser);
     g_l1[0x40000000UL >> 20U] = cinux::arch::page::MakeTablePointer(
         static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(g_l2)), Entry{0});
+#endif
 
     // The heap window's second levels are born here, under the kernel
     // root, before any task space copies the kernel half: every megabyte
@@ -176,6 +183,7 @@ unsigned long KernelPageRoot() {
 
 }  // namespace cinux::mm
 
+#if defined(CINUX_ARM_SELFTEST)
 namespace cinux::armv7 {
 
 bool TwoLevelDemo() {
@@ -186,3 +194,4 @@ bool TwoLevelDemo() {
 }
 
 }  // namespace cinux::armv7
+#endif

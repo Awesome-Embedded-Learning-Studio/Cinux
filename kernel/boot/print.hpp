@@ -18,12 +18,8 @@
 #pragma once
 
 #include "cinux/format.hpp"
-#include "kernel/console/console.hpp"
 
 namespace cinux::print {
-
-/** @brief Stack buffer behind every Print/Println call. */
-inline constexpr unsigned kPrintBufferSize = 192;
 
 namespace detail {
 
@@ -73,23 +69,8 @@ constexpr base::format::Arg Argify(const void* value) {
     return base::format::Ptr(value);
 }
 
-/**
- * @brief         Emits a format string with no arguments.
- *
- * @param[in]     newline   Append a trailing newline when true.
- * @param[in]     fmt       printf-style format string.
- * @note          None
- * @warning       None
- * @throws        None
- * @since         0.1.0
- * @ingroup       kernel_boot
- */
-inline void Emit(bool newline, const char* fmt) {
-    char                         buf[kPrintBufferSize];
-    base::format::ArgsView const kNone{.data = nullptr, .count = 0};
-    base::format::FormatToBuf(buf, sizeof(buf), fmt, kNone);
-    console::PutString(buf, newline);
-}
+/// The target links its own console sink; only argument packing needs the template.
+void EmitArgs(bool newline, const char* fmt, base::format::ArgsView args);
 
 /**
  * @brief         Emits a formatted line through the base format engine.
@@ -105,11 +86,12 @@ inline void Emit(bool newline, const char* fmt) {
  */
 template <typename... Args>
 void Emit(bool newline, const char* fmt, Args... args) {
-    char                    buf[kPrintBufferSize];
-    // NOLINTNEXTLINE(readability-identifier-naming)
-    base::format::Arg const kArgs[] = {Argify(args)...};
-    base::format::FormatToBuf(buf, sizeof(buf), fmt, base::format::ArgsView::of(kArgs));
-    console::PutString(buf, newline);
+    if constexpr (sizeof...(args) == 0) {
+        EmitArgs(newline, fmt, {.data = nullptr, .count = 0});
+    } else {
+        const base::format::Arg kArgs[] = {Argify(args)...};
+        EmitArgs(newline, fmt, base::format::ArgsView::of(kArgs));
+    }
 }
 
 }  // namespace detail
@@ -119,7 +101,7 @@ void Emit(bool newline, const char* fmt, Args... args) {
  *
  * @param[in]     fmt     printf-style format string.
  * @param[in]     args    Arguments to interpolate.
- * @note          Truncates at kPrintBufferSize, never overflows.
+ * @note          Output is truncated to fit the fixed stack buffer.
  * @warning       None
  * @throws        None
  * @since         0.1.0
@@ -135,7 +117,7 @@ void Print(const char* fmt, Args... args) {
  *
  * @param[in]     fmt     printf-style format string.
  * @param[in]     args    Arguments to interpolate.
- * @note          Truncates at kPrintBufferSize, never overflows.
+ * @note          Output is truncated to fit the fixed stack buffer.
  * @warning       None
  * @throws        None
  * @since         0.1.0

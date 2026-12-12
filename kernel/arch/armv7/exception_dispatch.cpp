@@ -15,22 +15,19 @@
  * @copyright Copyright (c) 2026
  */
 
-#include "kernel/arch/halt.hpp"
-#include "kernel/arch/isr.hpp"
+#include "kernel/arch/armv7/isr.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
+#include "kernel/arch/halt.hpp"
 #include "kernel/boot/print.hpp"
 
-extern "C" cinux::arch::UserTrap* c_svc_dispatch(cinux::arch::UserTrap* trap);
-void HandleIrq();
-extern "C" cinux::arch::UserTrap* c_irq_trap(cinux::arch::UserTrap* trap);
-extern "C" cinux::arch::UserTrap* c_abort_trap(cinux::arch::UserTrap* trap);
-extern "C" cinux::arch::UserTrap* c_prefetch_trap(cinux::arch::UserTrap* trap);
+namespace {
+constexpr unsigned long kDataAbortVector = 4;
+constexpr unsigned long kIrqVector       = 6;
+cinux::arch::UserTrap* g_current_trap = nullptr;
+}  // namespace
 
-void HandleDataAbort();
-
-extern "C" {
-/// Set by the vector stub each episode; declared in user_mode.cpp.
-extern cinux::arch::UserTrap* g_current_trap;
+const cinux::arch::UserTrap& cinux::armv7::CurrentTrap() {
+    return *g_current_trap;
 }
 
 extern "C" cinux::arch::UserTrap* c_trap_entry(cinux::arch::UserTrap* trap, unsigned long is_svc) {
@@ -68,11 +65,11 @@ extern "C" void c_kernel_prefetch_dump(cinux::arch::UserTrap* trap) {
 }
 
 extern "C" void c_exception_dispatch(unsigned long vector, unsigned long pc) {
-    if (vector == 6) {
+    if (vector == kIrqVector) {
         HandleIrq();
         return;
     }
-    if (vector == cinux::arch::isr::kPageFaultVector) {
+    if (vector == kDataAbortVector) {
         HandleDataAbort();
         return;
     }

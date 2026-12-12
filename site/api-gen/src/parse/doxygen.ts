@@ -6,7 +6,7 @@
 import type { XmlNode, DescNode } from './xml'
 
 /** compounddef 的 kind 枚举(转换器关心的子集) */
-export type CompoundKind =
+type CompoundKind =
   | 'namespace'
   | 'class'
   | 'struct'
@@ -15,7 +15,7 @@ export type CompoundKind =
   | 'group'
   | 'file'
 
-export interface DoxyLocation {
+interface DoxyLocation {
   '@file'?: string
   '@line'?: string
   '@column'?: string
@@ -23,12 +23,6 @@ export interface DoxyLocation {
   '@declline'?: string
   '@bodystart'?: string
   '@bodyend'?: string
-}
-
-/** parameterlist 的一个参数项 */
-export interface DoxyParamItem {
-  parameternamelist?: unknown
-  parameterdescription?: unknown
 }
 
 /** memberdef:函数/变量/枚举等单个符号 */

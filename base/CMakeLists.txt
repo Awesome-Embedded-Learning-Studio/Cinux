@@ -1,6 +1,4 @@
-message("Start Configuring the Base library of Cinux")
-
-# Currently, it is just a interface library, for it is header only :)
+# Keep header-only consumers independent of the host format, parse and path objects.
 add_library(cinux_base_include_only INTERFACE)
 add_library(cinux_base STATIC src/format/entry.cpp src/format/entry_variadic.cpp src/format/radix.cpp
                               src/parse.cpp src/path.cpp)

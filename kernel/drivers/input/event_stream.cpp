@@ -20,16 +20,13 @@ constexpr uint16_t kEvSyn      = 0;
 constexpr uint16_t kSynReport  = 0;
 constexpr uint16_t kSynDropped = 3;
 
-/// One tick's worth of nanoseconds, the stamp's resolution.
-constexpr unsigned long long kTickNanoseconds =
-    base::time::ToNanoseconds(base::time::Seconds{1}).value / time::kTickHz.value;
 constexpr unsigned long long kSecondNanoseconds =
     base::time::ToNanoseconds(base::time::Seconds{1}).value;
 constexpr unsigned long long kMillisecondNanoseconds =
     base::time::ToNanoseconds(base::time::Milliseconds{1}).value;
 
 InputEventWire stamp(uint16_t type, uint16_t code, int32_t value) {
-    const unsigned long long kNanoseconds = time::Tick::self().since_boot() * kTickNanoseconds;
+    const unsigned long long kNanoseconds = time::Tick::self().since_boot() * time::kTickNanoseconds;
     return InputEventWire{
         .seconds      = kNanoseconds / kSecondNanoseconds,
         .microseconds = (kNanoseconds % kSecondNanoseconds) / kMillisecondNanoseconds,

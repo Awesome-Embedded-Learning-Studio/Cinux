@@ -1,0 +1,9 @@
+{
+  "architecture": [
+    "kernel/*", "base/*", "user/*", "test/*", "cmake/*", "CMakeLists.txt",
+    "scripts/*", ".github/*", ".agent/*", "AGENTS.md"
+  ],
+  "lifetime": [
+    "kernel/*", "base/*", "user/*", "test/kernel/*", "test/arch/*"
+  ]
+}

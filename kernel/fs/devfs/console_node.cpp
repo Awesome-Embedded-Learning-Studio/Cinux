@@ -18,7 +18,6 @@
 #include "kernel/proc/sync.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
-#include "kernel/syscall/syscall_internal.hpp"
 
 namespace cinux::fs {
 
@@ -166,7 +165,7 @@ long long answer_pgrp_set(unsigned long long argument) {
 }
 
 long long answer_ctty(unsigned long long /*argument*/) {
-    proc::Task* const kSelf   = cinux::syscall::CurrentTask();
+    proc::Task* const kSelf   = proc::Scheduler::self().current();
     const bool        kLeader = kSelf->sid == kSelf->pid;
     if (!kLeader || kSelf->controlling_tty != nullptr) {
         return -syscall::kEperm;

@@ -11,13 +11,12 @@ import type { ApiGroup, ApiSymbol } from '../model/symbol'
 
 export function groupFromCompound(
   def: DoxyCompoundDef,
-  symbols: ApiSymbol[],
+  byId: ReadonlyMap<string, ApiSymbol>,
 ): ApiGroup | null {
   if (def['@kind'] !== 'group') return null
   const name = textOf(def.compoundname)
   if (!name) return null
 
-  const byId = new Map(symbols.map(s => [s.id, s]))
   const ids: string[] = []
 
   // sectiondef/memberdef:组自己收编的符号(refid 即符号 id)

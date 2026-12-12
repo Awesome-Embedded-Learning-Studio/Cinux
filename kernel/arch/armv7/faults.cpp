@@ -15,27 +15,38 @@
  * @copyright Copyright (c) 2026
  */
 
+#include "kernel/arch/armv7/isr.hpp"
+#include "kernel/arch/armv7/user_seat.hpp"
+#include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/arch/halt.hpp"
 #include "kernel/arch/isr.hpp"
-#include "kernel/arch/armv7/user_trap.hpp"
 #include "kernel/boot/print.hpp"
-#include "kernel/mm/vma.hpp"
+#include "kernel/mm/layout.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/mm/cow.hpp"
-#include "kernel/mm/vmm.hpp"
-#include "kernel/mm/address_space.hpp"
-#include "kernel/mm/page_walk.hpp"
-
-extern "C" [[noreturn]] void c_user_faulted();
-namespace cinux::armv7 {
-/// The only user world left is the seated one: a fault the seat could
-/// not repair retires the task through the exit door, cleanly.
-[[noreturn]] void SeatFaultDeath();
-}  // namespace cinux::armv7
+#include "kernel/proc/task.hpp"
 
 namespace {
 
 cinux::arch::isr::PageFaultResolver g_repair = nullptr;
+
+constexpr unsigned long kDfsrWrite = 1UL << 11U;
+
+// Short descriptors encode status in DFSR[10,3:0]. Only 0x0d and 0x0f
+// are permission faults. The saved mode identifies a user-mode access.
+unsigned long long FaultCodeFromStatus(unsigned long dfsr, unsigned long spsr) {
+    const unsigned long status = (dfsr & 0xFUL) | ((dfsr >> 6U) & 0x10UL);
+    unsigned long long  code   = 0;
+    if (status == 0x0DUL || status == 0x0FUL) {
+        code |= cinux::arch::isr::kFaultProtection;
+    }
+    if ((dfsr & kDfsrWrite) != 0) {
+        code |= cinux::arch::isr::kFaultWasWrite;
+    }
+    if ((spsr & 0x1FUL) == 0x10UL) {
+        code |= cinux::arch::isr::kFaultFromUser;
+    }
+    return code;
+}
 
 }  // namespace
 
@@ -50,7 +61,7 @@ void HandleDataAbort() {
     asm volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(fault_status));   // DFSR
     unsigned long spsr = 0;
     asm volatile("mrs %0, spsr" : "=r"(spsr));
-    const unsigned long long code = cinux::arch::isr::FaultCodeFromStatus(fault_status, spsr);
+    const unsigned long long code = FaultCodeFromStatus(fault_status, spsr);
     cinux::print::Println("[armv7] data abort at %X status %X code %X", fault_address, fault_status,
                           code);
     cinux::arch::Halt();
@@ -70,8 +81,8 @@ extern "C" cinux::arch::UserTrap* c_prefetch_trap(cinux::arch::UserTrap* trap) {
     // fetch is a read by definition, and a decoder that read the bit
     // as "this was a write" would refuse to fill a read-only code page
     // the image is perfectly entitled to execute from.
-    const unsigned long kStatus = fault_status & ~cinux::arch::isr::kDfsrWrite;
-    const unsigned long long code = cinux::arch::isr::FaultCodeFromStatus(kStatus, trap->spsr);
+    const unsigned long kStatus = fault_status & ~kDfsrWrite;
+    const unsigned long long code = FaultCodeFromStatus(kStatus, trap->spsr);
     // The resolver speaks the kernel's synthetic code, not the IFSR's
     // own status word: handing it the raw nibble makes bit 1 read as
     // "this was a write" and bit 2 as "from user" whatever the status
@@ -88,13 +99,12 @@ extern "C" cinux::arch::UserTrap* c_abort_trap(cinux::arch::UserTrap* trap) {
     unsigned long fault_status  = 0;
     asm volatile("mrc p15, 0, %0, c6, c0, 0" : "=r"(fault_address));  // DFAR
     asm volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(fault_status));   // DFSR
-    const unsigned long long code =
-        cinux::arch::isr::FaultCodeFromStatus(fault_status, trap->spsr);
+    const unsigned long long code = FaultCodeFromStatus(fault_status, trap->spsr);
     // User-window faults go to the resolver from both worlds: the
     // read-only encoding now refuses privileged stores too, so the
     // kernel's own copyout to a COW-shared page aborts here and the
     // repair must answer it. Faults outside the user window stay fatal.
-    const bool kInUserWindow = fault_address < 0x80000000UL;
+    const bool kInUserWindow = fault_address < cinux::mm::kUserTop;
     if (kInUserWindow && g_repair != nullptr && g_repair(fault_address, code)) {
         return trap;  // the same instruction runs again on the new mapping
     }

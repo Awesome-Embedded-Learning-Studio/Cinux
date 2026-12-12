@@ -198,7 +198,7 @@ bool XhciHost::init() {
     }
     print::Println("[kern] xhci %X ports %u slots %u running", shape_.version, shape_.max_ports,
                    shape_.max_slots);
-    usb::SeatPrimaryHost(this);
+    usb::RegisterHost(*this);
     arm_delivery(kHost);
     return true;
 }

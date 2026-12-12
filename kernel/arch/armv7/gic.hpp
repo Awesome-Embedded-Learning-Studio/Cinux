@@ -21,10 +21,6 @@
 
 namespace cinux::armv7 {
 
-/// GIC distributor window on the i.MX6ULL.
-inline constexpr std::uintptr_t kGicDistributorBase = 0x00A01000U;
-/// GIC CPU interface window on the i.MX6ULL.
-inline constexpr std::uintptr_t kGicCpuInterfaceBase = 0x00A02000U;
 /// The generic timer's physical compare, as a PPI. A core that came up in
 /// the secure state drives the secure physical timer (PPI 29); a non-secure
 /// core drives PPI 30. Bring-up listens to both so the lane works either way.

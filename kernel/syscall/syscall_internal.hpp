@@ -1,14 +1,6 @@
 /**
  * @file    syscall_internal.hpp
- * @brief   Declarations shared by the one-file-per-syscall handlers.
- *
- * Each syscall lives in its own translation unit — sys_read.cpp,
- * sys_open.cpp, and so on — holding its handler plus whatever private
- * help it wants, and its declaration lives in its own small header —
- * sys_read.hpp beside sys_read.cpp. What stays here is only what
- * crosses files: the Word alias, the Handler shape, and the helpers
- * every handler leans on. Nothing here is ring 3's business; the
- * public face stays in syscall.hpp.
+ * @brief   Internal helpers shared across syscall families.
  *
  * @author  Charliechen114514
  * @date    2026-10-07
@@ -24,19 +16,9 @@
 #include "kernel/fs/open_file.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
+#include "kernel/syscall/user_range.hpp"
 
 namespace cinux::syscall {
-
-/// One argument as the trampoline hands it over: a raw word.
-using Word = unsigned long long;
-
-/// What one numbered syscall looks like to the dispatch table: the
-/// entry frame itself, carrying the number, all six ABI words and
-/// the whole user register image. The face is const — nearly every
-/// handler only reads it — and the two that legitimately rewrite the
-/// image (exec, sigreturn) take back writability inside their own
-/// bodies, so the dispatch table can promise read-only for the rest.
-using Handler = long long (*)(const SyscallFrame& frame);
 
 /**
  * @brief         Translates a KernelError into its Linux errno value.
@@ -94,13 +76,15 @@ long long CopyUserPath(Word source, char* out, unsigned long cap);
 long long FoldUserPath(Word source, char* out, unsigned long cap);
 
 /**
- * @brief         Fold a user path relative to an open directory or AT_FDCWD.
- * @return        Folded length, or a negative errno.
- * @note          Output holds at least fs::kFsPathMax bytes.
+ * @brief         Resolve one snapshot of a user path for a directory-relative call.
+ * @return        Path length, or a negative errno.
+ * @note          Output holds at least fs::kFsPathMax bytes. Absolute and
+ *                AT_FDCWD paths become absolute. A name under a live
+ *                directory remains relative for the backend to walk.
  * @since         0.3.0
  * @ingroup       kernel_syscall
  */
-long long FoldUserPathAt(Word descriptor, Word address, char* output);
+long long ResolveUserPathAt(Word descriptor, Word address, char* output);
 
 /**
  * @brief         The task currently holding the CPU.
@@ -115,39 +99,6 @@ proc::Task* CurrentTask();
  * @return Exclusive descriptor ceiling for new allocations.
  */
 unsigned long FileDescriptorLimit();
-
-
-/**
- * @brief         Whether a user stretch may be read through.
- * @param[in]     start   First byte of the stretch, as ring 3 offered it.
- * @param[in]     bytes   How many bytes the access touches.
- * @return        true when the stretch is non-empty and lies wholly
- *                inside the user half.
- * @note          The minimal check the station 21 shape can afford:
- *                bounds, not translations. A pointer into a hole still
- *                reaches the fault path; the pair only keeps a handler
- *                from touching kernel words or wrapping the counter.
- * @since         0.5.0
- * @ingroup       kernel_syscall
- */
-[[nodiscard]] inline bool UserRangeReadable(Word start, Word bytes) {
-    return bytes != 0 && start != 0 && start < kUserAddressLimit &&
-           bytes <= kUserAddressLimit - start;
-}
-
-/**
- * @brief         Whether a user stretch may be written through.
- * @param[in]     start   First byte of the stretch, as ring 3 offered it.
- * @param[in]     bytes   How many bytes the access touches.
- * @return        true under the same terms as the readable pair.
- * @note          Same bounds, no more: the write-per-page terms arrive
- *                with the fault path's own promotion, not here.
- * @since         0.5.0
- * @ingroup       kernel_syscall
- */
-[[nodiscard]] inline bool UserRangeWritable(Word start, Word bytes) {
-    return UserRangeReadable(start, bytes);
-}
 
 /**
  * @brief         Range-checks a descriptor and hands back its live open.

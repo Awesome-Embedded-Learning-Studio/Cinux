@@ -4,12 +4,11 @@
 
 #include "cinux/bit_ops/bitmask.hpp"
 #include "cinux/format.hpp"
-#include "cinux/literal_types.hpp"
+#include "kernel/arch/page.hpp"
 #include "kernel/syscall/syscall.hpp"
 
 namespace {
-using cinux::base::operator""_KiB;
-constexpr auto kCowPageBytes = 4_KiB;
+constexpr auto kCowPageBytes = cinux::arch::page::kSize;
 alignas(kCowPageBytes)
     std::array<volatile unsigned long, kCowPageBytes / sizeof(unsigned long)> g_cow_page{};
 constexpr cinux::base::bit::BitRange kExitStatus{.low = 8, .width = 8};

@@ -1,5 +1,6 @@
 foreach(mode 16 32 64)
     add_library(cinux_boot${mode} INTERFACE)
+    target_link_libraries(cinux_boot${mode} INTERFACE cinux_generated_headers)
     target_compile_options(cinux_boot${mode} INTERFACE
         -m${mode}
         -Os

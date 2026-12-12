@@ -91,6 +91,6 @@ teardown 是这个类一生里的最后一站，咱们把它的顺序走清。�
 - `kernel/proc/task.hpp` — Task 的 space 与 user_root 字段
 - `kernel/proc/task_runtime.cpp` — arm_task_entry 与 return_to_main 里的根切换
 - `kernel/proc/fork.cpp` — BuildForkChild 里孩子世界的建立
-- `kernel/syscall/sys_exec.cpp` — execve 造新世界与旧持有的停放
+- `kernel/syscall/proc/sys_exec.cpp` — execve 造新世界与旧持有的停放
 - `base/include/cinux/ref_count.hpp` — RefCount 侵入式计数
 - `test/kernel/mm/test_cow.cpp`、`test/kernel/proc/test_sched.cpp` — 克隆、共享与归还的 host 测试

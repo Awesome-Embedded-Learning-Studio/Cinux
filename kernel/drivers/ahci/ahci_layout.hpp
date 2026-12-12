@@ -49,20 +49,6 @@ inline constexpr uint8_t kAtaWriteDmaExt = 0x35;
 /// @brief ATA opcode: flush the drive's write cache to the medium.
 inline constexpr uint8_t kAtaFlushCacheExt = 0xEA;
 
-/// @brief FIS type: a register request from host to device.
-inline constexpr uint8_t kFisRegisterHostToDevice = 0x27;
-
-/// @brief FIS flag: the device shall update its command register.
-inline constexpr uint8_t kFisFlagCommand = 0x80;
-
-/// @brief Device register value asking for 48-bit LBA addressing.
-inline constexpr uint8_t kAtaDeviceLba = 0x40;
-
-static_assert(kFisRegisterHostToDevice == 0x27, "register FIS type is 0x27 per the spec table");
-static_assert(kFisFlagCommand == 0x80,
-              "the command flag is bit seven, not the scouting note's six");
-static_assert(kAtaDeviceLba == 0x40, "the LBA selector is 0x40");
-
 /**
  * @brief   One port's register block, 0x80 bytes of the host's memory.
  * @since   0.1.0

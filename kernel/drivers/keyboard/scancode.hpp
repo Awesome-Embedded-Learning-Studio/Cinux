@@ -23,10 +23,6 @@
 
 namespace cinux::driver {
 
-/// Make codes the two glyph tables cover; anything above carries no
-/// printable face.
-inline constexpr uint8_t kScancodeGlyphs = 64;
-
 /// Modifier state the scancode stream maintains.
 struct TranslatorState {
     /// Either shift is held; both seats fold into one bit.
@@ -39,37 +35,6 @@ struct TranslatorState {
     bool control_left  = false;
     bool control_right = false;
 };
-
-/// Glyph for each make code with no modifier held; zero codes no event.
-inline constexpr char kScancodeLower[kScancodeGlyphs] = {
-    0,   0,   '1', '2', '3', '4', '5', '6', '7',  '8', '9', '0',  '-',  '=', '\b', 0,
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o',  'p', '[', ']',  '\n', 0,   'a',  's',
-    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0,   '\\', 'z',  'x', 'c',  'v',
-    'b', 'n', 'm', ',', '.', '/', 0,   '*', 0,    ' ', 0,   0,    0,    0,   0,    0,
-};
-
-/// Glyph for each make code with shift held; zero codes no event.
-inline constexpr char kScancodeUpper[kScancodeGlyphs] = {
-    0,   0,   '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_',  '+', '\b', 0,
-    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0,   'A',  'S',
-    'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,   '|', 'Z',  'X', 'C',  'V',
-    'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,    0,   0,    0,
-};
-
-/// The 0xE0 leader of the extended group.
-inline constexpr uint8_t kScancodeExtendedLeader = 0xE0;
-
-/// Make code of the left shift key.
-inline constexpr uint8_t kScancodeShiftLeft = 0x2A;
-
-/// Make code of the right shift key.
-inline constexpr uint8_t kScancodeShiftRight = 0x36;
-
-/// Control make code; an E0 leader selects the right-hand key.
-inline constexpr uint8_t kScancodeControl = 0x1D;
-
-/// The bit that splits release from press in set 1.
-inline constexpr uint8_t kScancodeReleaseBit = 0x80;
 
 /// One key's event face: the code the event stream publishes, and
 /// whether the key went down or came up.

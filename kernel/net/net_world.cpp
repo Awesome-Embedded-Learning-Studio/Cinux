@@ -20,7 +20,7 @@
 #include "kernel/net/net_stack.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
-#include "kernel/syscall/sys_clock.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace cinux::net {
 
@@ -140,7 +140,7 @@ bool NetWorld::start_pump() {
 void NetWorld::pump_once() {
     const proc::PreemptGuard kPin;
     stack_.poll(kPollBudgetFrames);
-    tcp_.service(syscall::MonotonicNanoseconds());
+    tcp_.service(time::MonotonicNanoseconds());
     const auto kRoute = route_gate_.guard();
     flush_resolved();
 }
@@ -180,7 +180,7 @@ void NetWorld::route_send(const OutboundDatagram& datagram) {
     if (next == nullptr) {
         // Retain the first datagram while ARP resolves its next hop. The IPv4
         // destination stays intact even when the Ethernet peer is the gateway.
-        const auto kNow = syscall::MonotonicNanoseconds();
+        const auto kNow = time::MonotonicNanoseconds();
         for (auto& pending : pending_) {
             if (pending.length == 0 || pending.expires <= kNow) {
                 pending.next_hop = kNextHop;
@@ -207,7 +207,7 @@ void NetWorld::route_send(const OutboundDatagram& datagram) {
 }
 
 void NetWorld::flush_resolved() {
-    const auto kNow = syscall::MonotonicNanoseconds();
+    const auto kNow = time::MonotonicNanoseconds();
     for (auto& pending : pending_) {
         if (pending.length == 0) {
             continue;
@@ -227,8 +227,8 @@ void NetWorld::flush_resolved() {
 }
 
 void NetWorld::wait_for_answers(unsigned long& seen) {
-    const unsigned long long kDeadline = syscall::MonotonicNanoseconds() + kAnswerWaitNanoseconds;
-    while (syscall::MonotonicNanoseconds() < kDeadline) {
+    const unsigned long long kDeadline = time::MonotonicNanoseconds() + kAnswerWaitNanoseconds;
+    while (time::MonotonicNanoseconds() < kDeadline) {
         if (pump_running_) {
             proc::Scheduler::self().yield();
         } else {

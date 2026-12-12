@@ -7,13 +7,14 @@ set -uo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build="${CINUX_ARM_BUILD:-$root/build-armv7}"
+mkdir -p "${build}" || exit 1
 run_seconds="${CINUX_ARM_RUN_SECONDS:-55}"
 qemu="${CINUX_ARM_QEMU:-qemu-system-arm}"
 
 # Both the configure and the build ride the lock: a configure that
 # regenerates build.ninja under a running builder is the same race the
 # build lock already guards against.
-flock "${build}/build.lock" cmake -S "$root" -B "$build" -G Ninja -DCINUX_ARCHITECTURE=armv7 >/dev/null || exit 1
+flock "${build}/build.lock" cmake -S "$root" -B "$build" -DCINUX_ARCHITECTURE=armv7 >/dev/null || exit 1
 build_log="${build}/check-armv7-init.build.log"
 # Ninja writes its errors to stdout, so a bare >/dev/null hides the one
 # line that says why the card could not be baked. Keep the log and show
@@ -26,7 +27,7 @@ if ! flock "${build}/build.lock" cmake --build "$build" --target arm_image build
     exit 1
 fi
 
-exec cmake -DTYPED=1 \
+exec cmake "-DCINUX_PYTHON_EXECUTABLE=${CINUX_PYTHON_EXECUTABLE:-python3}" \
     "-DQEMU_PROGRAM=$qemu" \
     "-DIMAGE_FILE=$build/kernel/arch/armv7/arm.elf" \
     "-DRUN_SECONDS=$run_seconds" \
@@ -39,6 +40,6 @@ exec cmake -DTYPED=1 \
     "-DEXPECTED_SYSINIT=Cinux up" \
     "-DEXPECTED_SHELL_ECHO=armv7-shell-alive" \
     "-DEXPECTED_ADOPTED=file world seated from the card, sh answers through it" \
-    "-DSTDIN_FILE=$root/assets/armv7_init_stdin.txt" \
+    "-DSTDIN_FILE=$root/test/arch/armv7/fixtures/init_stdin.txt" \
     "-DSERIAL_LOG=$build/serial-init.log" \
     -P "$root/cmake/qemu/armv7/boot_check.cmake"

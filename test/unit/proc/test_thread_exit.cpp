@@ -8,6 +8,7 @@
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
+#include "kernel/syscall/user_range.hpp"
 #include "test_assert.hpp"
 
 namespace {

@@ -17,7 +17,7 @@ import type { ApiSymbol, ApiParam, ApiEnumValue } from '../model/symbol'
 const CONTAINER_KINDS = new Set(['namespace', 'class', 'struct', 'union', 'interface'])
 
 /** location.file 的仓库前缀裁剪:doxygen 输出绝对路径时去掉仓库根 */
-export function makeRelative(file: string, projectRoot: string): string {
+function makeRelative(file: string, projectRoot: string): string {
   const norm = file.replace(/\\/g, '/')
   if (norm.startsWith(projectRoot)) return norm.slice(projectRoot.length).replace(/^\//, '')
   return norm
@@ -36,7 +36,7 @@ export function parseCompound(file: string, projectRoot: string): DoxyCompound |
 }
 
 /** 单个 memberdef → ApiSymbol;groupName 非 undefined 时回填组归属 */
-export function memberToSymbol(
+function memberToSymbol(
   member: DoxyMemberDef,
   container: DoxyCompoundDef,
   projectRoot: string,
@@ -124,12 +124,8 @@ function membersOf(def: DoxyCompoundDef): DoxyMemberDef[] {
   return out
 }
 
-export interface CollectResult {
-  symbols: ApiSymbol[]
-}
-
 /** 扫 xml 目录:group + container 两路符号,按 id 去重、稳定排序 */
-export function collectSymbols(xmlDir: string, projectRoot: string): CollectResult {
+export function collectSymbols(xmlDir: string, projectRoot: string) {
   const byId = new Map<string, ApiSymbol>()
 
   for (const entry of readdirSync(xmlDir)) {
@@ -139,17 +135,12 @@ export function collectSymbols(xmlDir: string, projectRoot: string): CollectResu
     const def = compound?.doxygen?.compounddef
     if (!def) continue
 
-    if (def['@kind'] === 'group') {
-      const gname = textOf(def.compoundname)
-      for (const member of membersOf(def)) {
-        const sym = memberToSymbol(member, def, projectRoot, gname)
-        if (sym) byId.set(sym.id, sym)
-      }
-    } else if (CONTAINER_KINDS.has(def['@kind'])) {
-      for (const member of membersOf(def)) {
-        const sym = memberToSymbol(member, def, projectRoot)
-        if (sym) byId.set(sym.id, sym)
-      }
+    const kind = def['@kind']
+    if (kind !== 'group' && !CONTAINER_KINDS.has(kind)) continue
+    const groupName = kind === 'group' ? textOf(def.compoundname) : undefined
+    for (const member of membersOf(def)) {
+      const sym = memberToSymbol(member, def, projectRoot, groupName)
+      if (sym) byId.set(sym.id, sym)
     }
   }
 
@@ -158,5 +149,5 @@ export function collectSymbols(xmlDir: string, projectRoot: string): CollectResu
       ? a.id.localeCompare(b.id)
       : a.qualifiedName.localeCompare(b.qualifiedName),
   )
-  return { symbols }
+  return { symbols, byId }
 }
