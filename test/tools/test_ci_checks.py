@@ -174,6 +174,44 @@ __attribute__((constructor)) static void loaded(void) { puts("existing-preload")
 
 
 class BuildGraphTests(unittest.TestCase):
+    def test_parallel_images_share_one_font_producer(self):
+        # A successful link alone misses concurrent writes of identical bytes.
+        with tempfile.TemporaryDirectory(prefix='cinux-font-') as tmp:
+            work = pathlib.Path(tmp)
+            build = work / 'build'
+            font = work / 'assets/font.psf'
+            font.parent.mkdir()
+            font.write_bytes(b'A')
+            (work / 'main.c').write_text('''#include <stdio.h>
+extern const unsigned char g_font_psf_start[];
+int main(void) { putchar(g_font_psf_start[0]); }
+''')
+            (work / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
+project(Font C)
+include("${MODULES}/kernel/font.cmake")
+cinux_kernel_font(elf64-x86-64 i386:x86-64)
+foreach(i RANGE 1 4)
+    add_executable(image${i} main.c)
+    target_link_libraries(image${i} PRIVATE cinux_font)
+endforeach()
+''')
+            subprocess.run(['cmake', '-G', 'Unix Makefiles', '-S', work, '-B', build,
+                            f'-DMODULES={ROOT / "cmake"}'], check=True, capture_output=True)
+
+            def check_build(expected_runs, expected_byte):
+                result = subprocess.run(['cmake', '--build', build, '--parallel', '4', '--verbose'],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count('--redefine-sym _binary_font_psf_start='),
+                                 expected_runs, result.stdout)
+                for i in range(1, 5):
+                    self.assertEqual(subprocess.check_output([build / f'image{i}']), expected_byte)
+
+            check_build(1, b'A')
+            check_build(0, b'A')
+            font.write_bytes(b'B')
+            check_build(1, b'B')
+
     def test_helper_files_are_not_architecture_profiles(self):
         with tempfile.TemporaryDirectory(prefix='cinux-target-') as build:
             result = subprocess.run(['cmake', '-S', ROOT, '-B', build,

@@ -219,10 +219,9 @@ function(add_arm_image target output_name)
         kmain.cpp
         vmm_bringup.cpp
         ${ARGN}
-        $<TARGET_OBJECTS:arm_core>
-        ${CMAKE_CURRENT_BINARY_DIR}/font_blob.o)
+        $<TARGET_OBJECTS:arm_core>)
 
-    target_link_libraries(${target} PRIVATE arm_compile gcc)
+    target_link_libraries(${target} PRIVATE arm_compile cinux_font gcc)
 
     target_link_options(${target} PRIVATE
         -nostdlib

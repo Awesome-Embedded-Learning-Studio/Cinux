@@ -130,8 +130,8 @@ function(add_cinux_image_targets name bin_stem stage)
     foreach(target IN ITEMS ${name}_unsym ${name})
         add_executable(${target} ${extra_args}
             $<TARGET_OBJECTS:cinux_kernel_core>
-            ${CMAKE_CURRENT_BINARY_DIR}/font_blob.o
             $<TARGET_OBJECTS:${name}_entry>)
+        target_link_libraries(${target} PRIVATE cinux_font)
         cinux_kernel_link_settings(${target})
     endforeach()
     cinux_kernel_compile_settings(${name})
