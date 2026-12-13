@@ -9,6 +9,9 @@ target_include_directories(cinux_kernel_cxx SYSTEM INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/kernel/lib/runtime/gcc>)
 target_compile_options(cinux_kernel_cxx INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-builtin>
+    # -fno-builtin does not stop glibc headers from redirecting wmemcpy to
+    # __wmemcpy_chk in optimized builds. The kernel supplies its own C ABI.
+    $<$<COMPILE_LANGUAGE:CXX>:-U_FORTIFY_SOURCE>
     $<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_SOURCE_DIR}/kernel/lib/runtime/gcc/config.hpp>
     $<$<NOT:$<COMPILE_LANGUAGE:CXX>>:-ffreestanding>
     -fno-exceptions -fno-rtti -fno-pie)
