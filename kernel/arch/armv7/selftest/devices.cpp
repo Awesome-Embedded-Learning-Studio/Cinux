@@ -1,5 +1,7 @@
+#include <fstream>
+#include <string_view>
+
 #include "cinux/assert.hpp"
-#include "cinux/own.hpp"
 #include "kernel/arch/abi.hpp"
 #include "kernel/arch/armv7/selftest/selfcheck.hpp"
 #include "kernel/arch/armv7/uart_input.hpp"
@@ -56,37 +58,29 @@ void CheckStorage() {
 void CheckFileWorld() {
     fs::Vfs&                   kWorld = fs::FileWorld::self().vfs();
     fs::DevFs&                 kDev   = fs::FileWorld::self().devices();
-    const auto                 kMotd  = kWorld.resolve("/etc/motd");
-    base::Own<unsigned char[]> kMotdBytes;
-    unsigned long              kMotdSize = 0;
-    const bool kMotdRead = kMotd.ok() &&
-                           fs::ReadWholeFile(kMotd.value(), kMotdBytes, kMotdSize).ok() &&
-                           kMotdSize != 0;
-    print::Println(kMotdRead ? "[armv7] ext2 mounted, motd is %lu bytes"
-                             : "[armv7] ext2 mounted, motd read FAILED",
-                   kMotdSize);
-    // Read-back probe: /proc/cpuinfo must answer through
-    // the very vfs the syscalls use, and the first record
-    // carries the port's vendor.
-    const auto kView = kWorld.resolve("/proc/cpuinfo");
-    base::safety::Check(kView.ok(), "proc cpuinfo resolve failed");
-    const auto kNode = kView.value().ops->lookup(kView.value().self, kView.value().rest);
-    base::safety::Check(kNode.ok(), "proc cpuinfo lookup failed");
-    char       record[96]{};
-    const auto kProcRead =
-        kView.value().ops->read(kView.value().self, kNode.value(), 0, record, sizeof(record));
-    kView.value().ops->release(kView.value().self, kNode.value());
-    base::safety::Check(kProcRead.ok() && kProcRead.value() != 0, "proc cpuinfo read failed");
-    const unsigned long kBytes     = kProcRead.value();
-    bool                saw_vendor = false;
-    for (unsigned long index = 0; index + 4 < kBytes; ++index) {
-        if (record[index] == 'A' && record[index + 1] == 'R' && record[index + 2] == 'M') {
-            saw_vendor = true;
-            break;
+    // Exercise the same standard filebuf on the card and a generated file.
+    {
+        std::ifstream motd("/etc/motd");
+        char          bytes[256];
+        unsigned long length = 0;
+        while (motd) {
+            motd.read(bytes, sizeof(bytes));
+            length += static_cast<unsigned long>(motd.gcount());
         }
+        base::safety::Check(motd.eof() && length != 0, "ext2 motd read failed");
+        motd.clear();
+        motd.close();
+        base::safety::Check(!motd.fail(), "ext2 motd I/O error");
+        print::Println("[armv7] ext2 mounted, motd is %lu bytes", length);
     }
-    base::safety::Check(saw_vendor, "proc cpuinfo lacks the vendor line");
-    print::Println("[armv7] proc cpuinfo %u bytes", kBytes);
+    {
+        std::ifstream cpu("/proc/cpuinfo");
+        char          record[96];
+        cpu.read(record, sizeof(record));
+        const std::string_view text(record, static_cast<std::size_t>(cpu.gcount()));
+        base::safety::Check(text.contains("ARM"), "proc cpuinfo lacks the vendor line");
+        print::Println("[armv7] proc cpuinfo %u bytes", static_cast<unsigned>(text.size()));
+    }
     const auto kFbView = kWorld.resolve("/dev/fb0");
     base::safety::Check(kFbView.ok(), "dev fb0 resolve failed");
     print::Println("[armv7] dev fb0 %ux%u", driver::Framebuffer::self().width(),

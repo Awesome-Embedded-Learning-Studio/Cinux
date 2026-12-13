@@ -13,35 +13,35 @@
 #include "kernel/init/init_thread.hpp"
 
 #include <cstdint>
+#include <iostream>
+#include <memory>
+#include <new>
 #include <string_view>
 #include <utility>
 
 #include "cinux/assert.hpp"
-#include "cinux/math.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/firmware.hpp"
-#include "kernel/arch/root_port.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/arch/page_entry.hpp"
-#include "kernel/arch/user_entry.hpp"
 #include "kernel/arch/random.hpp"
+#include "kernel/arch/root_port.hpp"
 #include "kernel/arch/space_control.hpp"
+#include "kernel/arch/user_entry.hpp"
 #include "kernel/boot/print.hpp"
+#include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/drivers/tty/console_tty.hpp"
 #include "kernel/fs/devfs/console_node.hpp"
 #include "kernel/fs/file_world.hpp"
-#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/loader/elf_layout.hpp"
 #include "kernel/loader/loader.hpp"
-#include "kernel/drivers/ahci/ahci.hpp"
-#include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/loader/program_seat.hpp"
 #include "kernel/mm/address_space.hpp"
 #include "kernel/mm/layout.hpp"
@@ -86,8 +86,8 @@ private:
 
 /// Reads one whole file off the mounted volume into an owned buffer,
 /// handing back the resolved view for the caller's own lookups.
-bool read_volume_file(const char* path, base::Own<unsigned char[]>& out, unsigned long& out_bytes,
-                      fs::FsView& view) {
+bool read_volume_file(const char* path, std::unique_ptr<unsigned char[]>& out,
+                      unsigned long& out_bytes, fs::FsView& view) {
     const base::Result<fs::FsView> kView = fs::kernel_vfs().resolve(path);
     if (!kView.ok()) {
         return false;
@@ -107,14 +107,14 @@ struct ShellWorld {
 /// full range register on top; an empty ShellWorld when any step refuses.
 ShellWorld build_shell_world(std::uint64_t& entry) {
     unsigned long              program_bytes = 0;
-    base::Own<unsigned char[]> program;
+    std::unique_ptr<unsigned char[]> program;
     fs::FsView                 view{.ops = nullptr, .self = nullptr, .rest = {}};
     if (!read_volume_file("/sbin/init", program, program_bytes, view)) {
         print::Println("[kern] kernel_init: /sbin/init unreadable on the volume");
         return {};
     }
-    base::Shared<mm::AddressSpace> space(new mm::AddressSpace{});
-    base::Shared<mm::VmaStore>     vmas(new mm::VmaStore{});
+    base::Shared<mm::AddressSpace> space(new (std::nothrow) mm::AddressSpace{});
+    base::Shared<mm::VmaStore>     vmas(new (std::nothrow) mm::VmaStore{});
     if (!space.holds() || !vmas.holds() || !space->init()) {
         return {};
     }
@@ -263,8 +263,8 @@ void StartInitThread() {
         {
             const unsigned long kReplies =
                 net::NetWorld::self().ping_sweep(net::kUserNetworkHost, 4);
-            print::Println("[kern] kernel_init: ping 10.0.2.2 answered %u of 4, launching shell",
-                           kReplies);
+            std::cout << "[kern] kernel_init: ping 10.0.2.2 answered " << kReplies
+                      << " of 4, launching shell\n";
         }
         for (;;) {
             proc::Task* const kSelf = proc::Scheduler::self().current();

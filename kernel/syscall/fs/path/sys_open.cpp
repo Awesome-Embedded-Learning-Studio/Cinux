@@ -1,5 +1,6 @@
 #include "kernel/syscall/fs/path/sys_open.hpp"
 
+#include <atomic>
 #include <string_view>
 
 #include "cinux/assert.hpp"
@@ -39,7 +40,7 @@ long long HandleOpen(const SyscallFrame& frame) {
 namespace {
 unsigned creation_mode(Word mode) {
     return static_cast<unsigned>(mode) & 07777U &
-           ~__atomic_load_n(&CurrentTask()->fs_ctx->umask, __ATOMIC_RELAXED);
+           ~CurrentTask()->fs_ctx->umask.load(std::memory_order_relaxed);
 }
 long long check_open(const fs::FsOps* ops, void* backend, fs::FsNode node, Word flags) {
     if ((flags & kOpenAccMode) == 3) {

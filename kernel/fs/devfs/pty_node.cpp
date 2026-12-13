@@ -1,5 +1,6 @@
 #include "kernel/fs/devfs/pty_node.hpp"
 
+#include <new>
 #include <string_view>
 
 #include "cinux/assert.hpp"
@@ -310,7 +311,10 @@ public:
             if (seat.used) {
                 continue;
             }
-            seat.pair                 = new driver::Pty(&pty_wait);
+            seat.pair = new (std::nothrow) driver::Pty(&pty_wait);
+            if (seat.pair == nullptr) {
+                return base::KernelError::kOutOfMemory;
+            }
             seat.used                 = true;
             seat.master_ops.read      = master_read;
             seat.master_ops.write     = master_write;

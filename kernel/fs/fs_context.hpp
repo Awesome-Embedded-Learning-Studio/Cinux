@@ -6,10 +6,8 @@
  * Everything that describes where a task stands in the file-system
  * tree lives in one counted object. fork copies the object so the
  * child walks away with its own working directory; CLONE_FS shares it
- * instead, so a chdir in one thread moves the whole group. Only the
- * working directory is consulted by syscalls today; the root and the
- * umask are carried here so chroot and umask have one object to
- * write, and no code path reads either yet.
+ * instead, so a chdir in one thread moves the whole group. Creating a
+ * file or directory samples the shared mask independently of the paths.
  *
  * @author  Charliechen114514
  * @date    2026-11-08
@@ -20,6 +18,8 @@
  */
 
 #pragma once
+
+#include <atomic>
 
 #include "cinux/ref_count.hpp"
 #include "cinux/shared.hpp"
@@ -42,8 +42,9 @@ struct FsContext : cinux::base::RefCount<> {
     /// Root the path walk stops at, absolute, NUL-terminated. No
     /// syscall writes it yet; chroot will.
     char         root[kFsPathMax] = {'/', '\0'};
+    static_assert(std::atomic<unsigned int>::is_always_lock_free);
     /// Creation-mask default, shared by CLONE_FS and sampled atomically.
-    unsigned int umask            = 0022U;
+    std::atomic<unsigned int> umask{0022U};
 };
 
 /**

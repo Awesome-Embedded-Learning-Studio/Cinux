@@ -1,12 +1,14 @@
-#include "kernel/net/ifaces.hpp"
 #include "kernel/net/net_world.hpp"
-#include "kernel/arch/halt.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include <chrono>
+#include <thread>
+
 #include "cinux/assert.hpp"
 #include "cinux/memory.hpp"
+#include "kernel/arch/halt.hpp"  // IWYU pragma: keep - EnableIrqAndHalt on ARM
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/boot/print.hpp"
 #include "kernel/drivers/net/loopback.hpp"
@@ -14,6 +16,7 @@
 #include "kernel/drivers/net/net_device.hpp"
 #include "kernel/net/arp.hpp"
 #include "kernel/net/icmp.hpp"
+#include "kernel/net/ifaces.hpp"
 #include "kernel/net/ipv4.hpp"
 #include "kernel/net/net_config.hpp"
 #include "kernel/net/net_layout.hpp"
@@ -130,11 +133,8 @@ bool NetWorld::start_pump() {
                             .set_name("net_poll")
                             .set_priority(kPumpPriority)
                             .build();
-    base::safety::Check(kPump != nullptr, "net pump task failed to build");
-    proc::Scheduler::self().seat(*kPump, false);
-    proc::Scheduler::self().unblock(*kPump);
-    pump_running_ = true;
-    return true;
+    pump_running_ = proc::Scheduler::self().launch(kPump).ok();
+    return pump_running_;
 }
 
 void NetWorld::pump_once() {
@@ -227,10 +227,10 @@ void NetWorld::flush_resolved() {
 }
 
 void NetWorld::wait_for_answers(unsigned long& seen) {
-    const unsigned long long kDeadline = time::MonotonicNanoseconds() + kAnswerWaitNanoseconds;
-    while (time::MonotonicNanoseconds() < kDeadline) {
+    const auto kDeadline = std::chrono::steady_clock::now() + kAnswerWait;
+    while (std::chrono::steady_clock::now() < kDeadline) {
         if (pump_running_) {
-            proc::Scheduler::self().yield();
+            std::this_thread::yield();
         } else {
             pump_once();
             arch::EnableIrqAndHalt();
@@ -309,7 +309,7 @@ driver::net::NetPort* NetWorld::wire() const {
 void NetWorld::pump_entry() {
     for (;;) {
         self().pump_once();
-        proc::Scheduler::self().yield();
+        std::this_thread::yield();
     }
 }
 

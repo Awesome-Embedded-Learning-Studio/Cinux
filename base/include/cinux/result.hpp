@@ -1,12 +1,10 @@
 /**
  * @file    result.hpp
- * @brief   Value/Error discriminated union — Result<T> and Result<void>.
+ * @brief   Checked access to a value or an error — Result<T> and Result<void>.
  *
- * Replaces bare int error codes and errno with a type-safe alternative:
- * no exceptions are used, and value() on the error path terminates through
- * the assertion hook. The error universe is shared with the whole base
- * layer (KernelError) and stays deliberately small — entries are added
- * when a real caller hits a missing case, not up front.
+ * A return value or error code converts directly to a Result. KernelError
+ * is the default, but callers may supply a subsystem-specific error enum.
+ * Reading a missing value terminates through the assertion hook.
  *
  * @author  Charliechen114514
  * @date    2026-09-25
@@ -19,8 +17,7 @@
 
 #include <cinux/assert.hpp>
 #include <cstdint>
-#include <new>  // NOLINT(misc-include-cleaner) placement new lives here
-#include <type_traits>
+#include <expected>
 #include <utility>
 
 namespace cinux::base {
@@ -103,15 +100,31 @@ constexpr const char* ErrorString(KernelError error) {
     return kIndex < std::to_underlying(KernelError::kCount) ? kNames[kIndex] : "Unknown";
 }
 
+namespace detail {
+
+/// A failure-only enum has no code to return for a successful operation.
+template <typename RawResult, typename ErrorType>
+constexpr ErrorType ResultError(const std::expected<RawResult, ErrorType>& stored) {
+    if (!stored.has_value()) {
+        return stored.error();
+    }
+    if constexpr (requires { ErrorType::kOk; }) {
+        return ErrorType::kOk;
+    } else {
+        safety::AssertionFailed("Result::error() called on success without a kOk code");
+    }
+}
+
+}  // namespace detail
+
 /**
- * @brief   Discriminated union holding either a value or an error.
+ * @brief   Holds either a value or an error without allocating storage.
  *
- * Exactly one of the two is alive at any moment; the union plus placement
- * new keeps the layout compact in allocation-free environments. Ignoring a
- * returned Result is a compile error ([[nodiscard]]).
+ * std::expected manages the active member and follows the value type's
+ * copy and move support. Access goes through the Cinux assertion hook.
  *
  * @tparam  RawResult   Value type stored on success.
- * @tparam  ErrorType   Error enum; defaults to KernelError.
+ * @tparam  ErrorType   Error enum, defaults to KernelError.
  */
 template <typename RawResult, typename ErrorType = KernelError>
 class [[nodiscard("Dont throw away the Result, check it!")]] Result {
@@ -127,9 +140,7 @@ public:
      * @ingroup       base_result
      */
     // NOLINTNEXTLINE(google-explicit-constructor, misc-explicit-constructor)
-    Result(RawResult value) : is_ok_(true) {
-        new (static_cast<void*>(&internal_storage_.value)) RawResult(std::move(value));
-    }
+    Result(RawResult value) : stored_(std::in_place, std::move(value)) {}
 
     /**
      * @brief         Error path — construct with an error code.
@@ -142,106 +153,7 @@ public:
      * @ingroup       base_result
      */
     // NOLINTNEXTLINE(google-explicit-constructor, misc-explicit-constructor)
-    constexpr Result(ErrorType error) : is_ok_(false) { internal_storage_.error = error; }
-
-    /**
-     * @brief         Copy constructor.
-     *
-     * @param[in]     other   Source to copy from.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    Result(const Result& other) : is_ok_(other.is_ok_) {
-        if (is_ok_) {
-            new (static_cast<void*>(&internal_storage_.value))
-                RawResult(other.internal_storage_.value);
-        } else {
-            internal_storage_.error = other.internal_storage_.error;
-        }
-    }
-
-    /**
-     * @brief         Move constructor.
-     *
-     * @param[in]     other   Source to move from.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    Result(Result&& other) noexcept(std::is_nothrow_move_constructible_v<RawResult>)
-        : is_ok_(other.is_ok_) {
-        if (is_ok_) {
-            new (static_cast<void*>(&internal_storage_.value))
-                RawResult(std::move(other.internal_storage_.value));
-        } else {
-            internal_storage_.error = other.internal_storage_.error;
-        }
-    }
-
-    /**
-     * @brief         Copy assignment — destroy-then-construct.
-     *
-     * @param[in]     other   Source to copy from.
-     * @return        Reference to this object.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    Result& operator=(const Result& other) {
-        if (this != &other) {
-            release_self();
-            is_ok_ = other.is_ok_;
-            if (is_ok_) {
-                new (static_cast<void*>(&internal_storage_.value))
-                    RawResult(other.internal_storage_.value);
-            } else {
-                internal_storage_.error = other.internal_storage_.error;
-            }
-        }
-        return *this;
-    }
-
-    /**
-     * @brief         Move assignment — destroy-then-construct.
-     *
-     * @param[in]     other   Source to move from.
-     * @return        Reference to this object.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    Result& operator=(Result&& other) noexcept(std::is_nothrow_move_constructible_v<RawResult>) {
-        if (this != &other) {
-            release_self();
-            is_ok_ = other.is_ok_;
-            if (is_ok_) {
-                new (static_cast<void*>(&internal_storage_.value))
-                    RawResult(std::move(other.internal_storage_.value));
-            } else {
-                internal_storage_.error = other.internal_storage_.error;
-            }
-        }
-        return *this;
-    }
-
-    /**
-     * @brief         Destructor — destroys whichever member is active.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    ~Result() { release_self(); }
+    constexpr Result(ErrorType error) : stored_(std::unexpect, error) {}
 
     /**
      * @brief         Reports whether this object holds a value.
@@ -253,10 +165,10 @@ public:
      * @since         0.1.0
      * @ingroup       base_result
      */
-    [[nodiscard]] constexpr bool ok() const { return is_ok_; }
+    [[nodiscard]] constexpr bool ok() const { return stored_.has_value(); }
 
     /**
-     * @brief         Implicit bool conversion — true when ok().
+     * @brief         Explicit bool conversion — true when ok().
      *
      * @return        true when a value is stored.
      * @note          None
@@ -265,7 +177,7 @@ public:
      * @since         0.1.0
      * @ingroup       base_result
      */
-    constexpr explicit operator bool() const { return is_ok_; }
+    constexpr explicit operator bool() const { return ok(); }
 
     /**
      * @brief         Accesses the stored value.
@@ -280,8 +192,8 @@ public:
      * @ingroup       base_result
      */
     RawResult& value() {
-        safety::Check(is_ok_, "Result::value() called on error");
-        return internal_storage_.value;
+        safety::Check(ok(), "Result::value() called on error");
+        return *stored_;
     }
 
     /**
@@ -295,8 +207,8 @@ public:
      * @ingroup       base_result
      */
     [[nodiscard]] const RawResult& value() const {
-        safety::Check(is_ok_, "Result::value() called on error");
-        return internal_storage_.value;
+        safety::Check(ok(), "Result::value() called on error");
+        return *stored_;
     }
 
     /**
@@ -350,41 +262,18 @@ public:
     /**
      * @brief         Reads the stored error code.
      *
-     * @return        The error stored on the error path; kOk on the
-     *                success path.
-     * @note          None
+     * @return        The stored error, or ErrorType::kOk on success.
+     * @note          If ErrorType has no kOk, calling error() on success
+     *                terminates through the assertion hook.
      * @warning       None
      * @throws        None
      * @since         0.1.0
      * @ingroup       base_result
      */
-    [[nodiscard]] constexpr ErrorType error() const { return internal_storage_.error; }
+    [[nodiscard]] constexpr ErrorType error() const { return detail::ResultError(stored_); }
 
 private:
-    /**
-     * @brief         Destroys the active union member, if it is a value.
-     * @note          None
-     * @warning       None
-     * @throws        None
-     * @since         0.1.0
-     * @ingroup       base_result
-     */
-    void release_self() {
-        if (!is_ok_) {
-            return;
-        }
-        internal_storage_.value.~RawResult();
-    }
-
-    union Storage {
-        RawResult value;
-        ErrorType error;
-        constexpr Storage() : error{} {}
-        ~Storage() {}
-    };
-
-    Storage internal_storage_;
-    bool    is_ok_;
+    std::expected<RawResult, ErrorType> stored_;
 };
 
 /**
@@ -403,7 +292,7 @@ public:
      * @since         0.1.0
      * @ingroup       base_result
      */
-    constexpr Result() : error_(ErrorType::kOk), is_ok_(true) {}
+    constexpr Result() = default;
 
     /**
      * @brief         Error path — construct with an error code.
@@ -416,7 +305,7 @@ public:
      * @ingroup       base_result
      */
     // NOLINTNEXTLINE(google-explicit-constructor, misc-explicit-constructor)
-    constexpr Result(ErrorType error) : error_(error), is_ok_(false) {}
+    constexpr Result(ErrorType error) : stored_(std::unexpect, error) {}
 
     /**
      * @brief         Reports whether this object represents success.
@@ -428,10 +317,10 @@ public:
      * @since         0.1.0
      * @ingroup       base_result
      */
-    [[nodiscard]] constexpr bool ok() const { return is_ok_; }
+    [[nodiscard]] constexpr bool ok() const { return stored_.has_value(); }
 
     /**
-     * @brief         Implicit bool conversion — true on success.
+     * @brief         Explicit bool conversion — true on success.
      *
      * @return        true on success.
      * @note          None
@@ -440,23 +329,23 @@ public:
      * @since         0.1.0
      * @ingroup       base_result
      */
-    constexpr explicit operator bool() const { return is_ok_; }
+    constexpr explicit operator bool() const { return ok(); }
 
     /**
      * @brief         Reads the stored error code.
      *
-     * @return        The stored error, kOk on success.
-     * @note          None
+     * @return        The stored error, or ErrorType::kOk on success.
+     * @note          If ErrorType has no kOk, calling error() on success
+     *                terminates through the assertion hook.
      * @warning       None
      * @throws        None
      * @since         0.1.0
      * @ingroup       base_result
      */
-    [[nodiscard]] constexpr ErrorType error() const { return error_; }
+    [[nodiscard]] constexpr ErrorType error() const { return detail::ResultError(stored_); }
 
 private:
-    ErrorType error_;
-    bool      is_ok_;
+    std::expected<void, ErrorType> stored_;
 };
 
 }  // namespace cinux::base

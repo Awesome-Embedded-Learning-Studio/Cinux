@@ -25,6 +25,11 @@ SECTIONS
     .user ALIGN(4096) : { KEEP(*(usertext.user)) }
     .data : ALIGN(16) {
         *(.data*)
+        . = ALIGN(8);
+        g_constructors_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        g_constructors_end = .;
         . = ALIGN(16);
         g_test_start = .;
         KEEP(*(.test_cases))
@@ -49,5 +54,11 @@ SECTIONS
     g_kernel_entry = g_kernel_load_paddr + (KernelEntry - __vma_start);
     g_kernel_file_size = __file_end_lma - g_kernel_load_paddr;
     g_kernel_mem_size = __mem_end_lma - g_kernel_load_paddr;
+    /* Startup handles .init_array only. No legacy CRT, loader or kernel TLS. */
+    .unsupported_runtime : {
+        KEEP(*(.preinit_array* .fini_array* .ctors* .dtors*))
+        KEEP(*(.tdata* .tbss* .interp .dynamic .dynsym))
+    }
+    ASSERT(SIZEOF(.unsupported_runtime) == 0, "kernel requires unsupported CRT, TLS or dynamic loading")
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.eh_frame) }
 }

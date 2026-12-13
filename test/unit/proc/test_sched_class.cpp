@@ -1,3 +1,4 @@
+#include <atomic>
 #include <string_view>
 
 #include "framework.hpp"
@@ -205,7 +206,7 @@ void check_saved_frame_filter(cinux::proc::SchedulingClass& cls) {
     ASSERT_TRUE(cls.enqueue(saved));
     ASSERT_TRUE(cls.pick() == &saved);
     ASSERT_TRUE(cls.pick() == nullptr);
-    __atomic_store_n(&saving.on_cpu, -1, __ATOMIC_RELEASE);
+    std::atomic_ref(saving.on_cpu).store(-1, std::memory_order_release);
     ASSERT_TRUE(cls.pick() == &saving);
     ASSERT_TRUE(cls.pick() == nullptr);
 }

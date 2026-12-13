@@ -21,6 +21,10 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+#include <new>
+
 #include "cinux/container/self_list.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/context.hpp"
@@ -37,9 +41,23 @@ class VmaStore;
 namespace cinux::proc {
 class SchedulingClass;
 class Completion;
-}  // namespace cinux::proc
+struct ThreadState;
+struct Task;
 
-namespace cinux::proc {
+/// One task can block on only one standard mutex, condition or atomic at
+/// a time. Its timer uses a separate link. Neither queue borrows a stack frame.
+struct ThreadWait : base::container::SelfNode<ThreadWait> {
+    Task*          task{};
+    std::uintptr_t id{};
+    bool           queued{};
+    bool           timed{};
+};
+
+// The timer, switch and remote-exit paths cannot call a locking atomic runtime.
+static_assert(std::atomic_ref<int>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<unsigned long long>::is_always_lock_free);
+static_assert(std::atomic<long long>::is_always_lock_free);
 
 /**
  * @brief         Lifecycle of one task.
@@ -91,15 +109,22 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// parked task ready again; ~0 while the task parks without one.
     unsigned long long park_deadline_ns = ~0ULL;
     /// Raised by the timer path when the deadline, not a queue peer,
-    /// was what woke this task; the atomic pair in scheduler.cpp keeps
-    /// the reader on this task's own CPU in step.
-    bool timed_park_fired = false;
+    /// was what woke this task. The resumed waiter consumes it by exchange.
+    std::atomic<bool>                      timed_park_fired{false};
     cinux::arch::CpuContext                ctx{};  ///< Register image the switcher moves.
     cinux::arch::FpuImage                  entry_fpu{};
     unsigned long long                     fpu_gate_depth{};
-    int                                    on_cpu     = -1;
+    /// The assembly switcher publishes -1 through an int*. C++ uses atomic_ref.
+    alignas(std::atomic_ref<int>::required_alignment) int on_cpu = -1;
     Completion*                            vfork_done = nullptr;
+    /// Separate from the task stack and child registry. A detached worker
+    /// retains its invocation until reclamation, a joiner until join returns.
+    base::Shared<ThreadState>              thread;
+    ThreadWait                             library_wait;
+    /// libstdc++ filebuf error reporting. Never access a user TLS segment.
+    int                                    library_errno{};
     TaskState                              state{};  ///< Where this task is in its life.
+    bool wake_pending{};  ///< One-shot wake refused by a full ready queue.
     unsigned long long                     pid{};    ///< Identity, handed out by the scheduler.
     /// The thread group this task belongs to: getpid answers it, so all
     /// members of one process report one identity. Seating makes every
@@ -124,7 +149,7 @@ struct Task : cinux::base::container::SelfNode<Task> {
     std::uint32_t                          supplementary_groups[16]{};   ///< Extra group IDs.
     unsigned int                           supplementary_group_count{};  ///< Populated group IDs.
     Task*              parent{};     ///< Who may wait for this task; null when nobody can.
-    unsigned long long cpu_ticks{};  ///< Timer samples while executing on a CPU.
+    std::atomic<unsigned long long> cpu_ticks{0};  ///< Timer samples while executing on a CPU.
     unsigned long long children_cpu_ticks{};  ///< Reaped descendants' CPU samples.
     int                wait_stop_signal{};    ///< Unconsumed stop event, zero when absent.
     bool               wait_continued{};      ///< Unconsumed continuation event.
@@ -137,8 +162,8 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// gate, so every change goes through the atomic pair in
     /// scheduler.cpp: the code word is stored first and this flag
     /// publishes it.
-    bool        group_exit_pending = false;
-    long long   group_exit_code{};  ///< The exit word the group asked for.
+    std::atomic<bool>               group_exit_pending{false};
+    std::atomic<long long> group_exit_code{0};  ///< Exit code published by the pending flag.
     const char*        name{};             ///< Label for dumps, caller-owned storage.
     unsigned long long stack_base{};       ///< Direct-map base of the owned stack.
     unsigned long long user_root{};        ///< PML4 of the user world, 0 while kernel-only.
@@ -159,14 +184,12 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// This task's open files, keyed by descriptor. Every task is born
     /// with a table of its own; a CLONE_FILES clone keeps pointing at
     /// the maker's instead.
-    cinux::base::Shared<cinux::fs::FileTable>    files =
-        cinux::base::MakeShared<cinux::fs::FileTable>();
+    base::Shared<fs::FileTable>                  files{new (std::nothrow) fs::FileTable};
     /// Where the task stands in the file-system tree. Every task is
     /// born with a context of its own; fork copies it, a CLONE_FS
     /// clone keeps pointing at the maker's, so a chdir in one thread
     /// moves the whole group.
-    cinux::base::Shared<cinux::fs::FsContext> fs_ctx =
-        cinux::base::MakeShared<cinux::fs::FsContext>();
+    base::Shared<fs::FsContext>                  fs_ctx{new (std::nothrow) fs::FsContext{}};
     /// The program path this task runs, absolute and NUL-terminated:
     /// exec writes it, fork copies it, the boot shell is born with
     /// its own. procfs reads it for self/exe — the one place a task
@@ -196,7 +219,12 @@ struct Task : cinux::base::container::SelfNode<Task> {
     /// the valid fresh-task state, fork copies the first two and exec
     /// resets all three. A CLONE_SIGHAND clone shares the whole object
     /// with its maker, so the group answers one handler table.
-    cinux::base::Shared<SignalState> signals = cinux::base::MakeShared<SignalState>();
+    base::Shared<SignalState>                    signals{new (std::nothrow) SignalState{}};
+
+    /// Task construction can fail partway through the per-task allocations.
+    [[nodiscard]] bool resources_ready() const {
+        return files.holds() && fs_ctx.holds() && signals.holds();
+    }
     SignalStack                      signal_stack{};  ///< Per-thread sigaltstack descriptor.
     unsigned long long               real_deadline_ns{};
     unsigned long long               real_interval_ns{};

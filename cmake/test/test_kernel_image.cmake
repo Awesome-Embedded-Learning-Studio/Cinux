@@ -35,6 +35,22 @@ foreach(layout text_only rodata rodata_data)
         -P "${SOURCE_DIR}/cmake/kernel/image_size_check.cmake")
 endforeach()
 
+# -nostdlib alone doesn't diagnose work that a missing CRT should perform.
+# Even --gc-sections must not silently throw away the offending sections.
+foreach(section preinit_array fini_array tdata)
+    set(source "${TEST_DIR}/${section}.S")
+    file(WRITE "${source}" ".section .${section},\"aw\"\n.quad 1\n")
+    run_checked("${CXX_COMPILER}" -m64 -c "${source}" -o "${TEST_DIR}/${section}.o")
+    execute_process(COMMAND "${CXX_COMPILER}" -m64 -no-pie -nostdlib
+        "-Wl,-T,${SOURCE_DIR}/kernel/arch/x86_64/kernel.ld" -Wl,--gc-sections
+        "${TEST_DIR}/header.o" "${TEST_DIR}/text_only.o" "${TEST_DIR}/${section}.o"
+        -o "${TEST_DIR}/${section}.elf"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(status EQUAL 0 OR NOT error MATCHES "kernel requires unsupported CRT")
+        message(FATAL_ERROR "Unexpected link result for .${section}: ${error}")
+    endif()
+endforeach()
+
 execute_process(COMMAND head -c 48 "${TEST_DIR}/rodata.bin"
     OUTPUT_FILE "${TEST_DIR}/truncated.bin" RESULT_VARIABLE truncate_status)
 if(NOT truncate_status EQUAL 0)

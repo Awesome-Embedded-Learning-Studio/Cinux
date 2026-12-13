@@ -1,14 +1,19 @@
 #include "kernel/fs/procfs/procfs.hpp"
 
+#include <algorithm>
+#include <charconv>
+#include <cstddef>
+#include <format>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <span>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 #include "cinux/container/name_table.hpp"
-#include "cinux/format.hpp"
 #include "cinux/literal_types.hpp"
-#include "cinux/math.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/parse.hpp"
 #include "cinux/result.hpp"
@@ -91,21 +96,26 @@ bool serve_fixed(const FixedName (&names)[Count], unsigned long base_ino, unsign
     return true;
 }
 
+// Keep one NUL for callers returning C strings. Saturation returns capacity
+// minus one, the existing retry signal for generate_scratch. format_to_n's
+// size is the *untruncated* size; only its iterator is safe to dereference.
+template <typename... Args>
+unsigned long write_record(char* out, unsigned long capacity, std::format_string<Args...> pattern,
+                           Args&&... args) {
+    if (capacity == 0) {
+        return 0;
+    }
+    const auto kWritten = std::format_to_n(out, static_cast<std::ptrdiff_t>(capacity - 1), pattern,
+                                           std::forward<Args>(args)...);
+    *kWritten.out       = '\0';
+    return static_cast<unsigned long>(kWritten.out - out);
+}
+
 /// The Linux stat layout through field 24 (rss); unavailable accounting
 /// fields are zero, with no terminal represented by tty 0 and tpgid -1.
 unsigned long format_stat(char* out, unsigned long out_cap, const proc::TaskSnapshot& shot) {
-    const base::format::Arg kArgs[] = {
-        base::format::NumS(shot.pid),
-        base::format::Str(shot.name),
-        base::format::NumU(static_cast<unsigned long long>(shot.state)),
-        base::format::NumS(shot.parent_pid),
-        base::format::NumS(shot.pgid),
-        base::format::NumS(shot.sid),
-    };
-    base::format::FormatToBuf(out, out_cap,
-                              "%ld (%s) %c %ld %ld %ld 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                              base::format::ArgsView::of(kArgs));
-    return base::StrLength(out, out_cap);
+    return write_record(out, out_cap, "{} ({}) {} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                        shot.pid, shot.name, shot.state, shot.parent_pid, shot.pgid, shot.sid);
 }
 
 unsigned long format_meminfo(char* out, unsigned long out_cap, const ProcSource& source) {
@@ -116,35 +126,24 @@ unsigned long format_meminfo(char* out, unsigned long out_cap, const ProcSource&
     }
     using base::operator""_KiB;
     const auto kTotalBytes = total_pages * source.memory_page_bytes;
-    const auto kFreeBytes  = base::math::Min(free_pages, total_pages) * source.memory_page_bytes;
-    const base::format::Arg kArgs[] = {
-        base::format::NumU(kTotalBytes),        base::format::NumU(kTotalBytes - kFreeBytes),
-        base::format::NumU(kFreeBytes),         base::format::NumU(kTotalBytes / 1_KiB),
-        base::format::NumU(kFreeBytes / 1_KiB), base::format::NumU(kFreeBytes / 1_KiB),
-    };
-    base::format::FormatToBuf(out, out_cap,
-                              "        total: used: free: shared: buffers: cached:\n"
-                              "Mem: %lu %lu %lu 0 0 0\nSwap: 0 0 0\n"
-                              "MemTotal:  %lu kB\nMemFree:   %lu kB\n"
-                              "MemAvailable: %lu kB\nBuffers: 0 kB\nCached: 0 kB\n"
-                              "SwapTotal: 0 kB\nSwapFree: 0 kB\n",
-                              base::format::ArgsView::of(kArgs));
-    return base::StrLength(out, out_cap);
+    const auto kFreeBytes  = std::min(free_pages, total_pages) * source.memory_page_bytes;
+    return write_record(out, out_cap,
+                        "        total: used: free: shared: buffers: cached:\n"
+                        "Mem: {} {} {} 0 0 0\nSwap: 0 0 0\n"
+                        "MemTotal:  {} kB\nMemFree:   {} kB\n"
+                        "MemAvailable: {} kB\nBuffers: 0 kB\nCached: 0 kB\n"
+                        "SwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                        kTotalBytes, kTotalBytes - kFreeBytes, kFreeBytes, kTotalBytes / 1_KiB,
+                        kFreeBytes / 1_KiB, kFreeBytes / 1_KiB);
 }
 
 unsigned long format_cpu(char* out, unsigned long capacity, const ProcCpuFacts& cpu) {
-    const base::format::Arg kArgs[] = {
-        base::format::NumU(cpu.processor), base::format::Str(cpu.vendor_id),
-        base::format::NumU(cpu.family),    base::format::NumU(cpu.model),
-        base::format::Str(cpu.model_name), base::format::NumU(cpu.stepping),
-        base::format::NumU(cpu.apic_id),   base::format::Str(cpu.flags),
-    };
-    base::format::FormatToBuf(out, capacity,
-                              "processor\t: %lu\nvendor_id\t: %s\ncpu family\t: %u\n"
-                              "model\t\t: %u\nmodel name\t: %s\nstepping\t: %u\n"
-                              "apicid\t\t: %u\nflags\t\t: %s\n\n",
-                              base::format::ArgsView::of(kArgs));
-    return base::StrLength(out, capacity);
+    return write_record(out, capacity,
+                        "processor\t: {}\nvendor_id\t: {}\ncpu family\t: {}\n"
+                        "model\t\t: {}\nmodel name\t: {}\nstepping\t: {}\n"
+                        "apicid\t\t: {}\nflags\t\t: {}\n\n",
+                        cpu.processor, cpu.vendor_id, cpu.family, cpu.model, cpu.model_name,
+                        cpu.stepping, cpu.apic_id, cpu.flags);
 }
 
 unsigned long read_cpuinfo(const ProcSource& source, unsigned long offset, std::span<char> out) {
@@ -163,8 +162,8 @@ unsigned long read_cpuinfo(const ProcSource& source, unsigned long offset, std::
             offset -= kBytes;
             continue;
         }
-        const auto kGive = base::math::Min(kBytes - offset, out.size() - gave);
-        base::CopyBytes(out.data() + gave, record + offset, kGive);
+        const auto kGive = std::min<unsigned long>(kBytes - offset, out.size() - gave);
+        std::copy_n(record + offset, kGive, out.data() + gave);
         gave += kGive;
         offset = 0;
         if (gave == out.size()) {
@@ -194,11 +193,7 @@ unsigned long cpuinfo_size(const ProcSource& source) {
 /// seated device of that class in seating order.
 unsigned long format_device_section(char* out, unsigned long out_cap, const ProcSource& source,
                                     const char* section) {
-    const base::format::Arg kHeader[] = {
-        base::format::Str(section),
-    };
-    base::format::FormatToBuf(out, out_cap, "%s:\n", base::format::ArgsView::of(kHeader));
-    unsigned long used = base::StrLength(out, out_cap);
+    unsigned long used = write_record(out, out_cap, "{}:\n", section);
     if (source.nth_device == nullptr) {
         return used;
     }
@@ -214,22 +209,12 @@ unsigned long format_device_section(char* out, unsigned long out_cap, const Proc
             break;
         }
         if (facts.number != 0) {
-            const DeviceNumber      kId     = SplitDeviceId(facts.number);
-            const base::format::Arg kLine[] = {
-                base::format::Str(facts.name),
-                base::format::NumU(kId.major),
-                base::format::NumU(kId.minor),
-            };
-            base::format::FormatToBuf(out + used, out_cap - used, "  %s %lu:%lu\n",
-                                      base::format::ArgsView::of(kLine));
+            const DeviceNumber kId = SplitDeviceId(facts.number);
+            used += write_record(out + used, out_cap - used, "  {} {}:{}\n", facts.name, kId.major,
+                                 kId.minor);
         } else {
-            const base::format::Arg kLine[] = {
-                base::format::Str(facts.name),
-            };
-            base::format::FormatToBuf(out + used, out_cap - used, "  %s\n",
-                                      base::format::ArgsView::of(kLine));
+            used += write_record(out + used, out_cap - used, "  {}\n", facts.name);
         }
-        used += base::StrLength(out + used, out_cap - used);
     }
     return used;
 }
@@ -237,36 +222,21 @@ unsigned long format_device_section(char* out, unsigned long out_cap, const Proc
 /// The devices node: three class sections, one line per device.
 unsigned long format_devices(char* out, unsigned long out_cap, const ProcSource& source) {
     unsigned long used = 0;
-    used += format_device_section(out + used, out_cap, source, kProcClassCharacter);
-    if (used >= out_cap) {
-        return out_cap;
+    for (const auto* section : {kProcClassCharacter, kProcClassBlock, kProcClassNetwork}) {
+        used += format_device_section(out + used, out_cap - used, source, section);
     }
-    used += format_device_section(out + used, out_cap - used, source, kProcClassBlock);
-    if (used >= out_cap) {
-        return out_cap;
-    }
-    used += format_device_section(out + used, out_cap - used, source, kProcClassNetwork);
-    return used < out_cap ? used : out_cap;
+    return used;
 }
 
 /// The net/dev node: Linux's two header lines, then one row per
 /// interface with sixteen honest zeros — the family books no traffic
 /// per interface yet, and the node refuses to invent bytes.
 unsigned long format_net_dev(char* out, unsigned long out_cap, const ProcSource& source) {
-    unsigned long     used     = 0;
-    const char* const kHeads[] = {
-        "Inter-|   Receive                            |  Transmit\n",
-        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    "
-        "packets errs drop fifo colls carrier compressed\n",
-    };
-    for (const char* const kHead : kHeads) {
-        const unsigned long kLen = base::StrLength(kHead, out_cap);
-        if (used + kLen >= out_cap) {
-            return out_cap;
-        }
-        base::CopyBytes(out + used, kHead, kLen);
-        used += kLen;
-    }
+    unsigned long used =
+        write_record(out, out_cap,
+                     "Inter-|   Receive                            |  Transmit\n"
+                     " face |bytes    packets errs drop fifo frame compressed multicast|bytes    "
+                     "packets errs drop fifo colls carrier compressed\n");
     if (source.nth_net_iface == nullptr) {
         return used;
     }
@@ -275,13 +245,9 @@ unsigned long format_net_dev(char* out, unsigned long out_cap, const ProcSource&
         if (!source.nth_net_iface(source.context, ordinal, name)) {
             break;
         }
-        const base::format::Arg kRow[] = {
-            base::format::Str(name),
-        };
-        base::format::FormatToBuf(out + used, out_cap - used,
-                                  "%6s: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                                  base::format::ArgsView::of(kRow));
-        used += base::StrLength(out + used, out_cap - used);
+        const std::string_view kIface(name, std::ranges::find(name, '\0'));
+        used += write_record(out + used, out_cap - used, "{:>6}: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                             kIface);
         if (used >= out_cap - 1) {
             return out_cap;
         }
@@ -291,11 +257,7 @@ unsigned long format_net_dev(char* out, unsigned long out_cap, const ProcSource&
 
 /// The name bytes plus one NUL, the whole cmdline this kernel keeps.
 unsigned long format_cmdline(char* out, unsigned long out_cap, const proc::TaskSnapshot& shot) {
-    const base::format::Arg kArgs[] = {
-        base::format::Str(shot.name),
-    };
-    base::format::FormatToBuf(out, out_cap, "%s", base::format::ArgsView::of(kArgs));
-    return base::StrLength(out, out_cap) + 1;
+    return write_record(out, out_cap, "{}", shot.name) + 1;
 }
 
 /// Parses a whole decimal word; false on any other shape.
@@ -344,13 +306,8 @@ bool generate(const ProcSource& source, unsigned long ino, char* scratch, unsign
     }
     if (ino == kUptimeIno) {
         const auto kNow = source.uptime_ns != nullptr ? source.uptime_ns(source.context) : 0;
-        const base::format::Arg kArgs[] = {
-            base::format::NumU(kNow / 1'000'000'000ULL),
-            base::format::NumU((kNow / 10'000'000ULL) % 100ULL),
-        };
-        base::format::FormatToBuf(scratch, scratch_cap, "%llu.%02llu 0.00\n",
-                                  base::format::ArgsView::of(kArgs));
-        bytes = base::StrLength(scratch, scratch_cap);
+        bytes = write_record(scratch, scratch_cap, "{}.{:02} 0.00\n", kNow / 1'000'000'000ULL,
+                             (kNow / 10'000'000ULL) % 100ULL);
         return true;
     }
     if (ino == kMeminfoIno) {
@@ -375,6 +332,29 @@ bool generate(const ProcSource& source, unsigned long ino, char* scratch, unsign
         return false;
     }
     return generate_process(source, kTgid, kKind, scratch, scratch_cap, bytes);
+}
+
+// The source can grow with devices and mounts. Both read and stat retry
+// saturated records, dropping the old buffer before requesting a larger one.
+base::Result<unsigned long> generate_scratch(const ProcSource& source, unsigned long ino,
+                                             std::unique_ptr<char[]>& scratch) {
+    using base::operator""_KiB;
+    using base::operator""_MiB;
+    for (unsigned long capacity = 1_KiB; capacity <= 16_MiB; capacity *= 2) {
+        scratch.reset(new (std::nothrow) char[capacity]{});
+        if (!scratch) {
+            return base::KernelError::kOutOfMemory;
+        }
+        unsigned long bytes = 0;
+        if (!generate(source, ino, scratch.get(), capacity, bytes)) {
+            return base::KernelError::kNotFound;
+        }
+        if (bytes < capacity - 1) {
+            return bytes;
+        }
+        scratch.reset();
+    }
+    return base::KernelError::kOutOfMemory;
 }
 
 }  // namespace
@@ -464,31 +444,15 @@ base::Result<unsigned long> ProcFs::read(FsNode node, unsigned long offset, void
     if (node.ino == kCpuinfoIno) {
         return read_cpuinfo(source_, offset, std::span{static_cast<char*>(sink), count});
     }
-    // The source may grow with devices and mounts. Retry a saturated
-    // record on the heap so kernel-stack size never bounds proc data.
-    unsigned long           capacity = 1024;
     std::unique_ptr<char[]> scratch;
-    unsigned long           bytes = 0;
-    for (;;) {
-        scratch.reset(new char[capacity]{});
-        if (!scratch) {
-            return base::KernelError::kOutOfMemory;
-        }
-        if (!generate(source_, node.ino, scratch.get(), capacity, bytes)) {
-            return base::KernelError::kNotFound;
-        }
-        if (bytes < capacity - 1) {
-            break;
-        }
-        if (capacity >= 16 * 1024 * 1024) {
-            return base::KernelError::kOutOfMemory;
-        }
-        capacity *= 2;
+    const auto              kBytes = generate_scratch(source_, node.ino, scratch);
+    if (!kBytes.ok()) {
+        return kBytes.error();
     }
-    if (offset >= bytes) {
+    if (offset >= kBytes.value()) {
         return 0;
     }
-    const unsigned long kHave = bytes - offset;
+    const unsigned long kHave = kBytes.value() - offset;
     const unsigned long kGive = kHave < count ? kHave : count;
     base::CopyBytes(sink, scratch.get() + offset, kGive);
     return kGive;
@@ -525,10 +489,11 @@ base::Result<bool> ProcFs::read_dir(FsNode node, unsigned long index, FsDirent& 
             !source_.nth_tgid(source_.context, index - 2 - std::size(kRootNames), tgid)) {
             return false;
         }
-        const base::format::Arg kName[] = {
-            base::format::NumU(tgid),
-        };
-        base::format::FormatToBuf(entry.name, kFsNameMax, "%lu", base::format::ArgsView::of(kName));
+        // The entry is value-initialized; leave its last byte as the terminator.
+        const auto kWritten = std::to_chars(entry.name, std::end(entry.name) - 1, tgid);
+        if (kWritten.ec != std::errc{}) {
+            return base::KernelError::kInvalidArgument;
+        }
         entry.ino = kProcPidBase + (tgid * kPidStride);
         return true;
     }
@@ -563,28 +528,12 @@ base::Result<void> ProcFs::stat(FsNode node, FsStat& probed) {
         probed.size = source_.exe_size != nullptr ? source_.exe_size(source_.context) : 0;
         return {};
     }
-    // The source may grow with devices and mounts. Retry a saturated
-    // record on the heap so kernel-stack size never bounds proc data.
-    unsigned long           capacity = 1024;
     std::unique_ptr<char[]> scratch;
-    unsigned long           bytes = 0;
-    for (;;) {
-        scratch.reset(new char[capacity]{});
-        if (!scratch) {
-            return base::KernelError::kOutOfMemory;
-        }
-        if (!generate(source_, node.ino, scratch.get(), capacity, bytes)) {
-            return base::KernelError::kNotFound;
-        }
-        if (bytes < capacity - 1) {
-            break;
-        }
-        if (capacity >= 16 * 1024 * 1024) {
-            return base::KernelError::kOutOfMemory;
-        }
-        capacity *= 2;
+    const auto              kBytes = generate_scratch(source_, node.ino, scratch);
+    if (!kBytes.ok()) {
+        return kBytes.error();
     }
-    probed.size = bytes;
+    probed.size = kBytes.value();
     return {};
 }
 

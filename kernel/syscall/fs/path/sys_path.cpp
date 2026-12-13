@@ -1,7 +1,8 @@
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <new>
 
-#include "cinux/own.hpp"
 #include "cinux/path.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/fs/fs_config.hpp"
@@ -29,10 +30,9 @@ long long CopyUserPath(unsigned long long source, char* out, unsigned long cap) 
         if (!uaccess::CopyFromUser(out + done, source + done, kChunk)) {
             return -kEfault;
         }
-        for (unsigned long index = done; index < done + kChunk; ++index) {
-            if (out[index] == '\0') {
-                return index == 0 ? -kEinval : static_cast<long long>(index);
-            }
+        const auto* const kNul = std::find(out + done, out + done + kChunk, '\0');
+        if (kNul != out + done + kChunk) {
+            return kNul == out ? -kEinval : static_cast<long long>(kNul - out);
         }
         done += kChunk;
     }
@@ -91,8 +91,8 @@ long long fold_path(const char* path, char* out, unsigned long cap) {
 }  // namespace
 
 long long FoldUserPath(unsigned long long source, char* out, unsigned long cap) {
-    const base::Own<char[]> kRawPath(new char[fs::kUserPathMax]);
-    if (!kRawPath.holds()) {
+    const std::unique_ptr<char[]> kRawPath(new (std::nothrow) char[fs::kUserPathMax]);
+    if (!kRawPath) {
         return -kEnomem;
     }
     const long long kRaw = CopyUserPath(source, kRawPath.get(), fs::kUserPathMax);

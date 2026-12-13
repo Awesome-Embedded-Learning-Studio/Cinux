@@ -1,9 +1,12 @@
 #include "kernel/fs/devfs/devfs.hpp"
 
+#include <algorithm>
+#include <charconv>
+#include <iterator>
 #include <string_view>
+#include <system_error>
 
 #include "cinux/assert.hpp"
-#include "cinux/format.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/result.hpp"
 #include "kernel/drivers/device/device.hpp"
@@ -214,19 +217,21 @@ base::Result<bool> DevFs::read_dir(FsNode node, unsigned long index, FsDirent& e
     if (node.ino == driver::kPtyInoBase && dynamic_ != nullptr) {
         unsigned long seen = 0;
         for (unsigned long pair = 0; pair < driver::kPtyPairs; ++pair) {
-            char                    path[32]{};
-            const base::format::Arg args[] = {base::format::NumU(pair)};
-            base::format::FormatToBuf(path, sizeof(path), "pts/%lu",
-                                      base::format::ArgsView::of(args));
-            const auto child = dynamic_(path);
-            if (!child.ok()) {
+            char        path[32] = "pts/";
+            auto* const kDigits  = path + sizeof("pts/") - 1;
+            const auto  kWritten = std::to_chars(kDigits, std::end(path) - 1, pair);
+            if (kWritten.ec != std::errc{}) {
+                return base::KernelError::kInvalidArgument;
+            }
+            const auto kChild = dynamic_(path);
+            if (!kChild.ok()) {
                 continue;
             }
             if (seen++ != index - 2) {
                 continue;
             }
-            base::CopyBytes(entry.name, path + 4, base::StrLength(path + 4, 28) + 1);
-            entry.ino  = child.value().ino;
+            std::copy(kDigits, kWritten.ptr, entry.name);
+            entry.ino  = kChild.value().ino;
             entry.type = InodeType::kCharDevice;
             return true;
         }

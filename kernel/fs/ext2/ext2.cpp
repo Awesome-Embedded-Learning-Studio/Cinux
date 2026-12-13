@@ -24,6 +24,7 @@
 
 #include "kernel/fs/ext2/ext2.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 
@@ -58,9 +59,6 @@ const char* name_bytes_of(const DirEntry& entry) {
 Ext2::Ext2(driver::BlockCache& cache, ClockFn clock) : cache_(cache), clock_(clock) {}
 
 Ext2::~Ext2() {
-    while (const auto* hold = held_.pop_head()) {
-        delete hold;
-    }
     write_gate_.retire();
 }
 
@@ -106,7 +104,7 @@ base::Result<void> Ext2::mount() {
     const unsigned long kTableBlocks         = base::math::Ceil(group_count_, kDescriptorsPerBlock);
     for (unsigned long block = 0; block < kTableBlocks; ++block) {
         if (!read_block(sb_.s_first_data_block + 1 + block,
-                        groups_ + (block * kDescriptorsPerBlock))) {
+                        groups_.data() + (block * kDescriptorsPerBlock))) {
             return base::KernelError::kIOError;
         }
     }
@@ -406,13 +404,13 @@ base::Result<unsigned long> Ext2::read_locked(FsNode node, unsigned long offset,
         return 0UL;
     }
 
-    const unsigned long kWant = base::math::Min(count, kFile.value().i_size - offset);
+    const unsigned long kWant = std::min(count, kFile.value().i_size - offset);
     unsigned long       done  = 0;
     std::uint32_t       block[kBlockWords];
     while (done < kWant) {
         const unsigned long kFileBlock  = (offset + done) / block_size_;
         const unsigned long kBlockShift = (offset + done) % block_size_;
-        const unsigned long kChunk      = base::math::Min(block_size_ - kBlockShift, kWant - done);
+        const unsigned long kChunk      = std::min(block_size_ - kBlockShift, kWant - done);
 
         const base::Result<unsigned long> kDisk = resolve_data_block(kFile.value(), kFileBlock);
         if (!kDisk.ok()) {

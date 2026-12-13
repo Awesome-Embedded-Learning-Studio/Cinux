@@ -1,6 +1,7 @@
 #include "kernel/fs/devfs/console_node.hpp"
 
 #include <atomic>
+#include <thread>
 
 #include "cinux/assert.hpp"
 #include "cinux/container/name_table.hpp"
@@ -79,7 +80,7 @@ void poll_console_input() {
 void console_pump_entry() {
     for (;;) {
         poll_console_input();
-        proc::Scheduler::self().yield();
+        std::this_thread::yield();
     }
 }
 
@@ -216,6 +217,10 @@ const DeviceOps kConsoleOps{
 
 }  // namespace
 
+base::Result<unsigned long> ReadConsole(void* sink, unsigned long count) {
+    return console_read(nullptr, sink, count);
+}
+
 void RegisterConsoleDevice() {
     const base::Result<void> kSeated = driver::DeviceModel::self().seat({
         .klass       = driver::DeviceClass::kCharacter,
@@ -235,8 +240,7 @@ void StartConsoleInputPump() {
                             .set_name("tty_poll")
                             .set_priority(200)
                             .build();
-    base::safety::Check(kPump != nullptr, "console input pump failed to build");
-    proc::Scheduler::self().seat(*kPump);
+    base::safety::Check(proc::Scheduler::self().launch(kPump).ok(), "console input pump failed");
 }
 
 void AdoptConsoleForeground(unsigned long long pgid) {

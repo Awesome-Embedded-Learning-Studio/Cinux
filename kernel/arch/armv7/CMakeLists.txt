@@ -183,27 +183,24 @@ set(ARM_CORE_SOURCES
     cow_repair.cpp
     ${CMAKE_SOURCE_DIR}/base/src/format/entry.cpp
     ${CMAKE_SOURCE_DIR}/base/src/format/radix.cpp
-    libc_support.cpp
     ${CMAKE_SOURCE_DIR}/kernel/lib/freestanding.cpp)
 
 add_library(arm_core OBJECT ${ARM_CORE_SOURCES})
-# Compile the entry and the shared objects with the same ABI and freestanding flags.
+# Select the same hard-float multilib at link time. Without these options
+# the GCC driver can pull soft-float helpers (e.g. __popcountsi2) into the image.
 add_library(arm_compile INTERFACE)
-target_compile_options(arm_compile INTERFACE
-    -mcpu=cortex-a7
-    -marm
-    -mfloat-abi=hard
-    -mfpu=vfpv4
-    -ffreestanding
-    -fno-exceptions
-    -fno-rtti
-    -fno-pie
+set(arm_abi -mcpu=cortex-a7 -marm -mfloat-abi=hard -mfpu=vfpv4)
+target_link_options(arm_compile INTERFACE ${arm_abi})
+target_compile_options(arm_compile INTERFACE ${arm_abi}
     -fno-stack-protector
-    -fno-threadsafe-statics
     -O2
     -g)
 
-target_link_libraries(arm_compile INTERFACE cinux_warnings cinux_generated_headers)
+target_link_libraries(arm_compile INTERFACE cinux_kernel_cxx cinux_warnings cinux_generated_headers)
+
+cinux_add_kernel_runtime()
+target_sources(cinux_runtime PRIVATE libc_support.cpp rounding.cpp)
+target_link_libraries(cinux_runtime PRIVATE arm_compile)
 
 target_include_directories(arm_compile INTERFACE
     ${CMAKE_SOURCE_DIR}
@@ -221,7 +218,7 @@ function(add_arm_image target output_name)
         ${ARGN}
         $<TARGET_OBJECTS:arm_core>)
 
-    target_link_libraries(${target} PRIVATE arm_compile cinux_font gcc)
+    target_link_libraries(${target} PRIVATE arm_compile cinux_font cinux_runtime gcc)
 
     target_link_options(${target} PRIVATE
         -nostdlib
@@ -242,6 +239,9 @@ endfunction()
 add_arm_image(arm_image arm)
 add_arm_image(arm_selftest arm-selftest
     selftest/selfcheck.cpp
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/stdlib_cases.cpp
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/thread_cases.cpp
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/file_cases.cpp
     selftest/devices.cpp
     selftest/task_switch.cpp
     selftest/seat_probe.cpp

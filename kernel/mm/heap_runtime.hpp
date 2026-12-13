@@ -5,9 +5,11 @@
  * The Heap class knows arithmetic; this face knows pages. BringUpHeap
  * maps the initial span in the heap window and hands it to the
  * allocator. The allocation path grows that span through the shared walk when
- * a request does not fit, and the global new and delete route here so
- * ordinary C++ allocation lands on kernel memory. Host tests never see
- * this file — they drive the pure class directly.
+ * a request does not fit. Ordinary and aligned new stop on exhaustion.
+ * Their <new> nothrow overloads return nullptr instead. Delete expressions
+ * select the matching alignment automatically. Callers of the raw aligned
+ * operators must pass the same alignment on release. Hosted builds use
+ * their own C++ runtime.
  *
  * @author  Charliechen114514
  * @date    2026-10-05

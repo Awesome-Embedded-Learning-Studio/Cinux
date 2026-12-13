@@ -1,5 +1,7 @@
 #include "kernel/syscall/ipc/sys_pipe.hpp"
 
+#include <new>
+
 #include "cinux/assert.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
@@ -23,7 +25,7 @@ long long seat_pipe_pair(unsigned long long user_fds, unsigned long long flags) 
     if (user_fds == 0 || user_fds >= kUserAddressLimit) {
         return -kEfault;
     }
-    const base::Shared<fs::Pipe> kPipe{new fs::Pipe()};
+    const base::Shared<fs::Pipe> kPipe{new (std::nothrow) fs::Pipe()};
     if (!kPipe.holds()) {
         return -kEnomem;
     }

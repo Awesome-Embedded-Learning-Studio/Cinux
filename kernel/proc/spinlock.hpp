@@ -4,9 +4,9 @@
  */
 #pragma once
 #include <atomic>
+#include <mutex>
 #include <type_traits>
 
-#include "cinux/scoped_guard.hpp"
 #include "kernel/arch/per_cpu_config.hpp"
 #include "kernel/proc/checks_config.hpp"
 #include "kernel/proc/lockdep.hpp"
@@ -94,42 +94,10 @@ private:
  */
 SpinLedger& DefaultSpinLedger();
 
-/**
- * @brief         RAII scope over one Spinlock.
- * @note          The shell is the shared ScopedGuard; this station
- *                only supplies the enter/exit pair, so lock discipline
- *                is spelled once for the whole kernel.
- * @since         0.1.0
- * @ingroup       kernel_proc
- */
-struct SpinLockPolicy {
-    /// The lock the guard holds.
-    struct State {
-        Spinlock& lock;  ///< What enter acquires and exit releases.
-    };
-    static void enter(State& state);
-    static void exit(State& state);
-};
-
-/// Scoped spinlock hold; releases, restoring interrupts, on scope exit.
-using SpinGuard = cinux::base::ScopedGuard<SpinLockPolicy>;
-
-/**
- * @brief         RAII scope over one Mutex.
- * @since         0.1.0
- * @ingroup       kernel_proc
- */
-struct MutexLockPolicy {
-    /// The mutex the guard holds.
-    struct State {
-        Mutex& mutex;  ///< What enter locks and exit unlocks.
-    };
-    static void enter(State& state);
-    static void exit(State& state);
-};
-
-/// Scoped mutex hold; wakes the next waiter on scope exit.
-using MutexGuard = cinux::base::ScopedGuard<MutexLockPolicy>;
+/// Spinlock::unlock restores the saved interrupt state and updates lockdep.
+using SpinGuard  = std::scoped_lock<Spinlock>;
+/// Mutex::unlock transfers ownership to the next waiter.
+using MutexGuard = std::scoped_lock<Mutex>;
 
 /**
  * @brief         Interrupt-blocking mutual exclusion, the fast lane.
@@ -204,8 +172,6 @@ public:
     void set_name(const char* label);
 
 private:
-    friend class SpinGuardImpl;
-
     std::atomic_flag   held_;
     std::atomic<int>   owner_cpu_{-1};
     unsigned long long irq_state_ = 0;

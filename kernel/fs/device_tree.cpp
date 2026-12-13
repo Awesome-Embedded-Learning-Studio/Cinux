@@ -19,14 +19,18 @@
 
 #include "kernel/fs/device_tree.hpp"
 
-#include "cinux/assert.hpp"
+#include <new>
+
+#include "cinux/result.hpp"
+#include "cinux/shared.hpp"
 #include "kernel/drivers/device/device.hpp"
 #include "kernel/fs/devfs/console_node.hpp"
-#include "kernel/fs/file_table.hpp"
 #include "kernel/fs/devfs/devfs.hpp"
 #include "kernel/fs/devfs/fb_node.hpp"
 #include "kernel/fs/devfs/input_node.hpp"
 #include "kernel/fs/devfs/pty_node.hpp"
+#include "kernel/fs/file_table.hpp"
+#include "kernel/fs/open_file.hpp"
 
 namespace cinux::fs {
 
@@ -51,7 +55,8 @@ base::Result<void> SeatConsoleStreams(Vfs& vfs, FileTable& table) {
         return kNode.error();
     }
     flat.ops->retain(flat.self, kNode.value());
-    const base::Shared<OpenFile> kStream{new OpenFile(flat.ops, flat.self, kNode.value())};
+    const base::Shared<OpenFile> kStream{new (std::nothrow)
+                                             OpenFile(flat.ops, flat.self, kNode.value())};
     if (!kStream.holds()) {
         flat.ops->release(flat.self, kNode.value());
         return base::KernelError::kOutOfMemory;

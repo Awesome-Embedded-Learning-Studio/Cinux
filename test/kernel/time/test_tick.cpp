@@ -1,3 +1,5 @@
+#include <chrono>
+
 #include "framework_kernel.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/time/tick.hpp"
@@ -13,6 +15,8 @@ constexpr unsigned long long kWaitSpinCap = 2000000000ULL;
 constexpr unsigned long long kQuietSpinCap = 100000000ULL;
 
 TEST("tick: heartbeats arrive once the gates are open") {
+    const auto               kStart  = std::chrono::steady_clock::now();
+    const auto               kWall   = std::chrono::system_clock::now();
     const unsigned long long kBefore = cinux::time::Tick::self().since_boot();
     unsigned long long       spins   = 0;
     while (cinux::time::Tick::self().since_boot() < kBefore + kHeartbeatsWanted &&
@@ -20,6 +24,8 @@ TEST("tick: heartbeats arrive once the gates are open") {
         ++spins;
     }
     ASSERT_GE(cinux::time::Tick::self().since_boot(), kBefore + kHeartbeatsWanted);
+    ASSERT_GT(std::chrono::steady_clock::now(), kStart);
+    ASSERT_GT(std::chrono::system_clock::now(), kWall);
 }
 
 TEST("tick: silence while the cpu gates are closed") {

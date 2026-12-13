@@ -9,6 +9,7 @@ include(cmake/compilers/warning_standard.cmake)
 include(cmake/checks/options.cmake)
 include(cmake/arch/headers.cmake)
 include(cmake/kernel/font.cmake)
+include(cmake/kernel/runtime.cmake)
 
 enable_testing()
 cinux_arch_targets()

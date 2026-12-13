@@ -12,5 +12,5 @@
 
 #pragma once
 
-#include "kernel/arch/x86_64/platform/pci/pci.hpp"
-#include "kernel/arch/x86_64/platform/pci/pci_layout.hpp"
+#include "kernel/arch/x86_64/platform/pci/pci.hpp"         // IWYU pragma: export
+#include "kernel/arch/x86_64/platform/pci/pci_layout.hpp"  // IWYU pragma: export

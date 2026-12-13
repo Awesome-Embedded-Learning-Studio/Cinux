@@ -1,5 +1,7 @@
 #include "kernel/fs/devfs/input_node.hpp"
 
+#include <new>
+
 #include "cinux/assert.hpp"
 #include "cinux/ref_count.hpp"
 #include "cinux/result.hpp"
@@ -55,7 +57,10 @@ InputOpen::InputOpen(EventStream& source)
           .retain    = retain_open,
       } {}
 base::Result<FsNode> open_minor(void* context, FsNode node, unsigned long minor) {
-    auto* open  = new InputOpen(*static_cast<EventStream*>(context));
+    auto* open = new (std::nothrow) InputOpen(*static_cast<EventStream*>(context));
+    if (open == nullptr) {
+        return base::KernelError::kOutOfMemory;
+    }
     node.opaque = &open->ops;
     node.ino    = driver::kInputInoBase + minor;
     return node;

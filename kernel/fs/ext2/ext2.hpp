@@ -27,11 +27,12 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <map>
 #include <string_view>
 
 #include "cinux/bit_ops/bitmap.hpp"
-#include "cinux/container/self_list.hpp"
 #include "cinux/math.hpp"
 #include "cinux/result.hpp"
 #include "cinux/spin_mutex.hpp"
@@ -507,11 +508,6 @@ private:
                                                             const Inode&  parent);
 
     class Mutation;
-    struct InodeHold : base::container::SelfNode<InodeHold> {
-        unsigned long ino   = 0;
-        unsigned long count = 0;
-    };
-    InodeHold*                  held_inode(unsigned long ino);
     bool                        has_hold(unsigned long ino);
     void                        retain_locked(FsNode node);
     base::Result<FsNode>        make_file_locked(std::string_view path, unsigned mode);
@@ -524,7 +520,9 @@ private:
     bool                        read_storage(driver::Lba first, void* sink, unsigned long bytes);
     bool patch_storage(driver::Lba first, unsigned long offset, unsigned long bytes,
                        const void* source);
-    base::container::SelfList<InodeHold> held_;
+    // Zero stays present until reap_inode commits. Writers own the structure;
+    // last-close only decrements the counter under the short hold gate.
+    std::map<unsigned long, unsigned long> held_;
     base::SpinMutex                      hold_gate_;
     Mutation*                            mutation_ = nullptr;
 
@@ -533,7 +531,7 @@ private:
     Superblock      sb_{};
     unsigned long   block_size_         = 0;
     unsigned long   group_count_        = 0;
-    GroupDescriptor groups_[kMaxGroups] = {};
+    std::array<GroupDescriptor, kMaxGroups> groups_{};
     bool            mounted_            = false;
     ClockFn         clock_              = nullptr;
 

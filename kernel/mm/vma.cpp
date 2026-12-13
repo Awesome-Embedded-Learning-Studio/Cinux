@@ -1,10 +1,12 @@
 #include "kernel/mm/vma.hpp"
 
+#include <algorithm>
+#include <memory>
+#include <new>
 #include <utility>
 
 #include "cinux/container/self_list.hpp"
 #include "cinux/math.hpp"
-#include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/page.hpp"
@@ -41,14 +43,14 @@ public:
 
 bool stage_protection(RegionBatch& batch, const VmaRegion& source, const VmaRegion& cut,
                       VmaProtection terms) {
-    const unsigned long kCutStart = base::math::Max(cut.start, source.start);
-    const unsigned long kCutEnd   = base::math::Min(cut.end, source.end);
+    const unsigned long kCutStart = std::max(cut.start, source.start);
+    const unsigned long kCutEnd   = std::min(cut.end, source.end);
     const unsigned long kCuts[]   = {source.start, kCutStart, kCutEnd, source.end};
     for (unsigned long index = 0; index < 3; ++index) {
         if (kCuts[index] == kCuts[index + 1]) {
             continue;
         }
-        auto* const kPart = new VmaRegion(source);
+        auto* const kPart = new (std::nothrow) VmaRegion(source);
         if (kPart == nullptr) {
             return false;
         }
@@ -95,7 +97,7 @@ base::Result<void> VmaStore::register_range_locked(const VmaRegion& spec) {
             return base::KernelError::kAlreadyExists;
         }
     }
-    auto* const kBorn = new VmaRegion{spec};
+    auto* const kBorn = new (std::nothrow) VmaRegion{spec};
     if (kBorn == nullptr) {
         return base::KernelError::kOutOfMemory;
     }
@@ -152,15 +154,15 @@ bool VmaStore::stack_contains_locked(unsigned long start, unsigned long bytes) c
             !kRegion->writable || cursor < kRegion->stack_floor) {
             return false;
         }
-        cursor = base::math::Min(kRegion->end, kEnd);
+        cursor = std::min(kRegion->end, kEnd);
     }
     return true;
 }
 
 VmaStore* VmaStore::clone() const {
     const Hold          kHold(*this);
-    base::Own<VmaStore> copy(new VmaStore{});
-    if (!copy.holds()) {
+    std::unique_ptr<VmaStore> copy(new (std::nothrow) VmaStore{});
+    if (!copy) {
         return nullptr;
     }
     copy->heap_          = heap_;
@@ -180,7 +182,7 @@ VmaStore* VmaStore::clone() const {
                 }
             }
             if (!attachment.holds()) {
-                attachment = base::Shared<SharedAttachment>(new SharedAttachment(
+                attachment = base::Shared<SharedAttachment>(new (std::nothrow) SharedAttachment(
                     scan->shared->pages, scan->shared->start, scan->shared->end));
                 if (!attachment.holds()) {
                     return nullptr;
@@ -324,7 +326,7 @@ base::Result<void> VmaStore::unregister_range_locked(unsigned long start, unsign
         return base::KernelError::kInvalidArgument;
     }
     if (!heap_recorded_ && heap_.start < heap_.end && overlaps_span(heap_, start, end)) {
-        auto* const kExisting = new VmaRegion(heap_);
+        auto* const kExisting = new (std::nothrow) VmaRegion(heap_);
         if (kExisting == nullptr) {
             return base::KernelError::kOutOfMemory;
         }
@@ -337,7 +339,7 @@ base::Result<void> VmaStore::unregister_range_locked(unsigned long start, unsign
             const bool kKeepsHead = scan->start < start;
             const bool kKeepsTail = scan->end > end;
             if (kKeepsHead && kKeepsTail) {
-                auto* const kTail = new VmaRegion(*scan);
+                auto* const kTail = new (std::nothrow) VmaRegion(*scan);
                 if (kTail == nullptr) {
                     return base::KernelError::kOutOfMemory;
                 }
@@ -430,7 +432,7 @@ unsigned long VmaStore::covered_end_locked(unsigned long start, unsigned long en
         for (const VmaRegion* scan = regions_.head(); scan != nullptr;
              scan                  = regions_.after(*scan)) {
             if (scan->start <= spot && spot < scan->end) {
-                reach = cinux::base::math::Max(reach, scan->end);
+                reach = std::max(reach, scan->end);
             }
         }
         if (reach <= spot) {
@@ -446,7 +448,7 @@ unsigned long VmaStore::max_end() const {
     const auto           kGate   = gate_.guard();
     unsigned long        highest = heap_.end;
     for (const VmaRegion* scan = regions_.head(); scan != nullptr; scan = regions_.after(*scan)) {
-        highest = cinux::base::math::Max(highest, scan->end);
+        highest = std::max(highest, scan->end);
     }
     return highest;
 }

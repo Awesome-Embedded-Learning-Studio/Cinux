@@ -5,6 +5,7 @@
 
 #include "cinux/assert.hpp"
 #include "cinux/memory.hpp"
+#include "cinux/result.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/arch/per_cpu.hpp"
 #include "kernel/arch/smp_control.hpp"
@@ -77,14 +78,14 @@ char state_letter(TaskState state) {
 /// falls out of the machine, and on the weakly ordered lanes (armv7)
 /// it is the difference between the right exit word and a stale one.
 void arm_group_exit(Task& member, long long code) {
-    __atomic_store_n(&member.group_exit_code, code, __ATOMIC_RELEASE);
-    __atomic_store_n(&member.group_exit_pending, true, __ATOMIC_RELEASE);
+    member.group_exit_code.store(code, std::memory_order_release);
+    member.group_exit_pending.store(true, std::memory_order_release);
 }
 
 /// Reports whether the group-exit pair is armed; seeing true also
 /// means seeing the code word that was stored before it.
 bool group_exit_armed(const Task& member) {
-    return __atomic_load_n(&member.group_exit_pending, __ATOMIC_ACQUIRE);
+    return member.group_exit_pending.load(std::memory_order_acquire);
 }
 }  // namespace
 
@@ -184,15 +185,68 @@ bool Scheduler::seat(Task& task, bool runnable, bool initial_process) {
     return true;
 }
 
+base::Result<void> Scheduler::launch(Task* worker) {
+    if (worker == nullptr) {
+        return base::KernelError::kOutOfMemory;
+    }
+    base::safety::Check(worker->parent == nullptr, "worker cannot be a waitable child");
+    {
+        // Keep the registry private until enqueue succeeds or rollback ends.
+        const QueueGuard kQueue(*this);
+        if (seat(*worker)) {
+            return {};
+        }
+        tasks_.remove(*worker);
+        worker->state = TaskState::kDead;
+    }
+    reclaim_(sink_, *worker);
+    return base::KernelError::kWouldBlock;
+}
+
 unsigned long long Scheduler::ready_refusals() const {
     const QueueGuard kGuard(*this);
     return ready_refusals_;
 }
 
+// One-shot notifications (completion, mutex handoff, atomic notify) cannot
+// depend on a second notification. Keep the retry bit in the registry, not
+// another queue that could outlive a retiring task. Cold path, queue held.
+void Scheduler::retry_wakes() {
+    deferred_wakes_ = false;
+    for (auto* task = tasks_.head(); task != nullptr; task = tasks_.after(*task)) {
+        if (!task->wake_pending) {
+            continue;
+        }
+        task->wake_pending = false;
+        if (task->state != TaskState::kBlocked || group_exit_armed(*task)) {
+            continue;
+        }
+        if (task->sched_class->enqueue(*task)) {
+            task->state            = TaskState::kReady;
+            local().notify_pending = true;
+        } else {
+            task->wake_pending = true;
+            deferred_wakes_    = true;
+        }
+    }
+}
+
 Task* Scheduler::pick_next() {
     for (SchedulingClass* cls : classes_.view()) {
         if (Task* next = cls->pick(); next != nullptr) {
+            if (deferred_wakes_) {
+                retry_wakes();
+            }
             return next;
+        }
+    }
+    if (deferred_wakes_) {
+        // A withdrawal, rather than a pick, might have emptied the queue.
+        retry_wakes();
+        for (SchedulingClass* cls : classes_.view()) {
+            if (Task* next = cls->pick(); next != nullptr) {
+                return next;
+            }
         }
     }
     return nullptr;
@@ -352,7 +406,7 @@ void Scheduler::on_timer_tick(unsigned long long now_ns) {
         expire_timed_parks(now_ns);
     }
     if (current() != nullptr) {
-        __atomic_fetch_add(&current()->cpu_ticks, 1ULL, __ATOMIC_RELAXED);
+        current()->cpu_ticks.fetch_add(1, std::memory_order_relaxed);
     }
     if (current() == nullptr || !preemption_.load(std::memory_order_acquire)) {
         return;
@@ -517,7 +571,7 @@ void Scheduler::retire_claimed(Task& member, Task* self) {
     if (zombie) {
         return;
     }
-    if (__atomic_load_n(&member.on_cpu, __ATOMIC_ACQUIRE) == -1) {
+    if (std::atomic_ref(member.on_cpu).load(std::memory_order_acquire) == -1) {
         reclaim_(sink_, member);
         return;
     }
@@ -597,9 +651,8 @@ void Scheduler::exit_if_group_pending() {
     }
     // The acquire in group_exit_armed() carried the code word here
     // across the ungated read; take both before lowering the flag.
-    const long long kGroupCode =
-        __atomic_load_n(&kSelf->group_exit_code, __ATOMIC_ACQUIRE);
-    __atomic_store_n(&kSelf->group_exit_pending, false, __ATOMIC_RELEASE);
+    const long long kGroupCode = kSelf->group_exit_code.load(std::memory_order_acquire);
+    kSelf->group_exit_pending.store(false, std::memory_order_release);
     exit_current(kGroupCode);
 }
 
@@ -629,7 +682,7 @@ Task* Scheduler::take_zombie_child(Task& watcher, long long wanted, bool& has_el
                            : stopped ? (scan->wait_stop_signal << 8) | 0x7f
                                      : 0xffff;
             receipt.cpu_ticks =
-                __atomic_load_n(&scan->cpu_ticks, __ATOMIC_RELAXED) + scan->children_cpu_ticks;
+                scan->cpu_ticks.load(std::memory_order_relaxed) + scan->children_cpu_ticks;
             receipt.reaped = exited && !nowait;
             if (!nowait) {
                 if (exited) {
@@ -682,7 +735,7 @@ void Scheduler::detach_offspring(Task& dying) {
             scan->parent = nullptr;
             if (scan->state == TaskState::kZombie) {
                 tasks_.remove(*scan);
-                if (__atomic_load_n(&scan->on_cpu, __ATOMIC_ACQUIRE) == -1) {
+                if (std::atomic_ref(scan->on_cpu).load(std::memory_order_acquire) == -1) {
                     reclaim_(sink_, *scan);
                 } else if (!retired_holds(retired_, *scan)) {
                     retired_.push_back(*scan);
@@ -786,17 +839,16 @@ void Scheduler::unblock(Task& task) {
             // resume. The retirement itself runs outside this gate: it
             // may wake a joiner through the futex table, and the futex
             // gate is taken before the queue gate on that path.
-            task.group_exit_pending = false;
-            dying                   = true;
-            code                    = task.group_exit_code;
+            code = task.group_exit_code.load(std::memory_order_acquire);
+            task.group_exit_pending.store(false, std::memory_order_release);
+            dying = true;
         } else if (!task.sched_class->enqueue(task)) {
-            // Row full: this wakeup is dropped and counted, the sleeper
-            // stays blocked and consistent, and the next wakeup event
-            // lands once a pick frees a slot. A dropped beat, not a dead
-            // machine.
+            task.wake_pending = true;
+            deferred_wakes_   = true;
             ++ready_refusals_;
             return;
         } else {
+            task.wake_pending      = false;
             task.state             = TaskState::kReady;
             local().notify_pending = true;
             return;
@@ -846,7 +898,7 @@ void Scheduler::expire_timed_parks(unsigned long long now_ns) {
             scan = kNext;
             continue;
         }
-        __atomic_store_n(&scan->timed_park_fired, true, __ATOMIC_RELEASE);
+        scan->timed_park_fired.store(true, std::memory_order_release);
         if (!scan->sched_class->enqueue(*scan)) {
             // Row full: the fired task waits for a slot. It keeps its
             // seat and its past deadline, so the next tick retries the
@@ -943,7 +995,7 @@ void Scheduler::run_until_done() {
 
 void Scheduler::reap_pending() {
     Task* const kDead = local().pending_reap;
-    if (kDead != nullptr && __atomic_load_n(&kDead->on_cpu, __ATOMIC_ACQUIRE) == -1) {
+    if (kDead != nullptr && std::atomic_ref(kDead->on_cpu).load(std::memory_order_acquire) == -1) {
         local().pending_reap = nullptr;
         reclaim_(sink_, *kDead);
     }
@@ -957,7 +1009,7 @@ void Scheduler::reap_pending() {
                 if (++steps > 4096UL) {
                     break;  // a cyclic list must not spin here
                 }
-                if (__atomic_load_n(&scan->on_cpu, __ATOMIC_ACQUIRE) == -1) {
+                if (std::atomic_ref(scan->on_cpu).load(std::memory_order_acquire) == -1) {
                     ready = scan;
                     break;
                 }

@@ -1807,6 +1807,56 @@ TEST("ext2 regression: deferred final close reclaims orphan blocks and deletion 
     ASSERT_TRUE(fsck_reports_clean("/tmp/cinux-review-orphan.img", disk.image()));
 }
 
+TEST("block cache: reject unrepresentable ranges and zero capacity before a fill") {
+    cinux::test::ImageDisk    disk(std::vector<std::uint8_t>(4096));
+    cinux::driver::BlockQueue queue(disk);
+    cinux::driver::BlockCache empty(queue, 0);
+    unsigned char             byte = 0;
+    ASSERT_EQ(empty.slot_count(), 0UL);
+    ASSERT_FALSE(empty.read({}, &byte, 1));
+    cinux::driver::BlockCache cache(queue, 1);
+    ASSERT_FALSE(cache.patch({}, ~0UL, 1, &byte));
+    ASSERT_FALSE(cache.patch({}, 1, ~0UL, &byte));
+    ASSERT_EQ(disk.read_count(), 0UL);
+}
+
+namespace {
+
+bool page_matches(auto& source, unsigned long sector, unsigned char first, unsigned char second) {
+    unsigned char bytes[2]{};
+    return source.read(cinux::driver::Lba{sector}, bytes, sizeof(bytes)) && bytes[0] == first &&
+           bytes[1] == second;
+}
+
+bool stage_pages(cinux::driver::BlockCache::Batch& batch, unsigned long count) {
+    for (unsigned long page = 0; page < count; ++page) {
+        const auto kValue = static_cast<unsigned char>(page + 10);
+        if (!batch.patch(cinux::driver::Lba{page * 8}, 0, 1, &kValue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST("block cache: staged pages survive roster growth and merge a repeat patch") {
+    using cinux::driver::Lba;
+    cinux::test::ImageDisk           disk(std::vector<std::uint8_t>(4096UL * 8));
+    cinux::driver::BlockQueue        queue(disk);
+    cinux::driver::BlockCache        cache(queue, 8);
+    cinux::driver::BlockCache::Batch batch(cache);
+    ASSERT_TRUE(stage_pages(batch, cache.slot_count()));
+    const unsigned char kMarker = 42;
+    ASSERT_TRUE(batch.patch(Lba{0}, 1, 1, &kMarker));
+    ASSERT_TRUE(page_matches(batch, 0, 10, kMarker));
+    ASSERT_TRUE(page_matches(cache, 0, 0, 0));
+    ASSERT_TRUE(batch.commit());
+    ASSERT_TRUE(page_matches(cache, 0, 10, kMarker));
+    ASSERT_TRUE(page_matches(cache, 56, 17, 0));
+    ASSERT_EQ(disk.write_count(), 0UL);
+}
+
 TEST("block cache: an uncommittable batch leaves cached and platter bytes unchanged") {
     cinux::test::ImageDisk           disk(std::vector<std::uint8_t>(8192));
     cinux::driver::BlockQueue        queue(disk);

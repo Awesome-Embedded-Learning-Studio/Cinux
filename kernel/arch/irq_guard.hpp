@@ -17,4 +17,4 @@
 
 #pragma once
 
-#include "cinux/port/irq_guard.hpp"
+#include "cinux/port/irq_guard.hpp"  // IWYU pragma: export

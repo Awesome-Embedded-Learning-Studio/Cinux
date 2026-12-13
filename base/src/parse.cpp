@@ -12,38 +12,39 @@
 
 #include "cinux/parse.hpp"
 
+#include <charconv>
 #include <string_view>
+#include <system_error>
 
 #include "cinux/result.hpp"
 
 namespace cinux::base {
 
-Result<unsigned long> ParseOctal(std::string_view field) {
-    unsigned long value = 0;
-    for (const char kDigit : field) {
-        if (kDigit == ' ' || kDigit == 0) {
-            break;
-        }
-        if (kDigit < '0' || kDigit > '7') {
-            return KernelError::kInvalidArgument;
-        }
-        value = (value * 8) + static_cast<unsigned long>(kDigit - '0');
-    }
-    return value;
-}
+namespace {
 
-Result<unsigned long> ParseDecimal(std::string_view field) {
+Result<unsigned long> parse_unsigned(std::string_view field, int radix) {
     if (field.empty()) {
         return KernelError::kInvalidArgument;
     }
     unsigned long value = 0;
-    for (const char kDigit : field) {
-        if (kDigit < '0' || kDigit > '9') {
-            return KernelError::kInvalidArgument;
-        }
-        value = (value * 10) + static_cast<unsigned long>(kDigit - '0');
+    const char* const kBegin  = field.data();
+    const char* const kEnd    = kBegin + field.size();
+    const auto        kParsed = std::from_chars(kBegin, kEnd, value, radix);
+    if (kParsed.ec != std::errc{} || kParsed.ptr != kEnd) {
+        return KernelError::kInvalidArgument;
     }
     return value;
+}
+
+}  // namespace
+
+Result<unsigned long> ParseOctal(std::string_view field) {
+    const auto kDigits = field.substr(0, field.find_first_of(" \0", 0, 2));
+    return kDigits.empty() ? Result<unsigned long>{0UL} : parse_unsigned(kDigits, 8);
+}
+
+Result<unsigned long> ParseDecimal(std::string_view field) {
+    return parse_unsigned(field, 10);
 }
 
 }  // namespace cinux::base

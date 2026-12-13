@@ -1,22 +1,26 @@
+#include <cxxabi.h>
+
 #include <array>
 #include <atomic>
+#include <memory>
 
 #include "cinux/bit_ops/bitmask.hpp"
 #include "cinux/memory.hpp"
 #include "cinux/ptr.hpp"
-#include "kernel/arch/x86_64/gdt.hpp"
 #include "kernel/arch/instructions.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/arch/per_cpu.hpp"
-#include "kernel/arch/x86_64/smp.hpp"
-#include "kernel/boot/print.hpp"
+#include "kernel/arch/x86_64/gdt.hpp"
 #include "kernel/arch/x86_64/platform/acpi/acpi.hpp"
 #include "kernel/arch/x86_64/platform/acpi/madt.hpp"
+#include "kernel/arch/x86_64/smp.hpp"
+#include "kernel/boot/print.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/pmm.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/proc/sync.hpp"
+#include "kernel/proc/spinlock.hpp"
 #include "kernel/proc/task.hpp"
+#include "test/kernel/lib/stdlib_cases.hpp"
 #include "test_assert.hpp"
 #include "test_case.hpp"
 
@@ -24,6 +28,10 @@ namespace {
 
 std::atomic<unsigned int> g_cpu_mask{0};
 std::atomic<unsigned int> g_ipi_stage{0};
+// Publish the address of a stable owner, not a mutable shared_ptr. Both workers
+// exercise the same control block while their local owners come and go.
+using CounterOwner = std::shared_ptr<std::atomic<unsigned>>;
+std::atomic<const CounterOwner*> g_counter{nullptr};
 unsigned int              g_increments = 0;
 cinux::proc::Spinlock     g_contended_lock;
 
@@ -77,6 +85,68 @@ bool registered(unsigned long long pid) {
         pid, []([[maybe_unused]] cinux::proc::Task& task) {});
 }
 
+bool irq_enabled() {
+    const auto kFlags = cinux::arch::SaveAndDisableIrq();
+    cinux::arch::RestoreIrq(kFlags);
+    return cinux::arch::IrqWasEnabled(kFlags);
+}
+
+void static_guard_retry() {
+    ASSERT_TRUE(irq_enabled());
+    using Guard = __cxxabiv1::__guard;  // NOLINT(misc-include-cleaner) ABI type from cxxabi.h
+    Guard outer{};
+    Guard nested{};
+    ASSERT_EQ(__cxxabiv1::__cxa_guard_acquire(&outer), 1);
+    // Record observations, but do not run the test reporter under an active guard.
+    const bool kMasked = !irq_enabled() && (static_cast<unsigned>(outer) & 0xffU) == 0;
+    const bool kNested = __cxxabiv1::__cxa_guard_acquire(&nested) == 1;
+    if (kNested) {
+        __cxxabiv1::__cxa_guard_release(&nested);
+    }
+    const bool kStillMasked = !irq_enabled();
+    __cxxabiv1::__cxa_guard_abort(&outer);
+    ASSERT_TRUE(kMasked && kNested && kStillMasked && irq_enabled());
+    ASSERT_EQ(__cxxabiv1::__cxa_guard_acquire(&outer), 1);
+    __cxxabiv1::__cxa_guard_release(&outer);
+    const bool kPublished = outer == 1 && irq_enabled();
+    ASSERT_TRUE(kPublished);
+    ASSERT_EQ(__cxxabiv1::__cxa_guard_acquire(&outer), 0);
+    ASSERT_TRUE(irq_enabled());
+}
+
+std::atomic<unsigned> g_static_attempts{0};
+std::atomic<unsigned> g_static_calls{0};
+std::atomic<unsigned> g_static_readers{0};
+
+// Both CPUs must reach the call before the initializer can publish the object.
+// Readers must see its non-atomic payload, including the last field written.
+struct Payload {
+    unsigned first;
+    unsigned last;
+};
+
+const Payload& shared_payload() {
+    static const Payload kPayload = [] {
+        const auto kTicket = g_static_calls.fetch_add(1, std::memory_order_relaxed);
+        while (g_static_attempts.load(std::memory_order_acquire) != 2) {
+            cinux::arch::CpuRelax();
+        }
+        return Payload{.first = kTicket, .last = irq_enabled() ? 0U : 0xc1a0U};
+    }();
+    return kPayload;
+}
+
+void check_static_publication() {
+    g_static_attempts.fetch_add(1, std::memory_order_release);
+    const auto& value = shared_payload();
+    if (value.first == 0 && value.last == 0xc1a0U && &shared_payload() == &value &&
+        !irq_enabled()) {
+        g_static_readers.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+std::atomic<unsigned> g_thread_passes{};
+
 void cross_core_worker() {
     auto& scheduler = cinux::proc::Scheduler::self();
     {
@@ -88,13 +158,17 @@ void cross_core_worker() {
         while (g_cpu_mask.load(std::memory_order_acquire) != 3) {
             cinux::arch::CpuRelax();
         }
+        check_static_publication();
         check_local_interrupt_fpu();
         check_ipi_idle(kCpu);
     }
+    const auto* const kOwner = g_counter.load(std::memory_order_acquire);
     for (unsigned int round = 0; round < 256; ++round) {
+        const auto kHeld = *kOwner;
+        kHeld->fetch_add(1, std::memory_order_relaxed);
         {
             const cinux::arch::IrqGuard kIrq;
-            ASSERT_EQ(scheduler.current()->on_cpu,
+            ASSERT_EQ(std::atomic_ref(scheduler.current()->on_cpu).load(std::memory_order_acquire),
                       static_cast<int>(cinux::arch::per_cpu::PerCpu::self().cpu_id));
         }
         {
@@ -103,6 +177,20 @@ void cross_core_worker() {
         }
         scheduler.yield();
     }
+    if (cinux::test::stdlib::ThreadCases()) {
+        g_thread_passes.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void check_static_readers() {
+    ASSERT_EQ(g_thread_passes.load(std::memory_order_acquire), 2U);
+    ASSERT_EQ(g_static_calls.load(std::memory_order_relaxed), 1U);
+    ASSERT_EQ(g_static_readers.load(std::memory_order_relaxed), 2U);
+}
+
+void check_shared_counter(const CounterOwner& counter) {
+    ASSERT_EQ(counter.use_count(), 1L);
+    ASSERT_EQ(counter->load(std::memory_order_relaxed), 512U);
 }
 
 void cross_core_dispatch() {
@@ -113,6 +201,8 @@ void cross_core_dispatch() {
         cinux::proc::TaskBuilder{}.set_entry(cross_core_worker).set_name("smp-b").build();
     ASSERT_TRUE(first != nullptr);
     ASSERT_TRUE(second != nullptr);
+    const auto kCounter = std::make_shared<std::atomic<unsigned>>(0U);
+    g_counter.store(&kCounter, std::memory_order_release);
     scheduler.seat(*first);
     scheduler.seat(*second);
     const auto kFirstPid  = first->pid;
@@ -122,7 +212,10 @@ void cross_core_dispatch() {
     while (registered(kFirstPid) || registered(kSecondPid)) {
         scheduler.run_until_done();
     }
+    g_counter.store(nullptr, std::memory_order_release);
+    check_shared_counter(kCounter);
     ASSERT_EQ(g_cpu_mask.load(std::memory_order_acquire), 3U);
+    check_static_readers();
     {
         const auto kGuard = g_contended_lock.guard();
         ASSERT_EQ(g_increments, 512U);
@@ -213,6 +306,10 @@ void partial_boot_tables_release() {
 [[gnu::used, gnu::section(".test_cases"),
   gnu::aligned(16)]] constinit const cinux::test::TestCase kSmpCases[]{
     {
+        .name = "static init: abort permits retry and nested guards preserve IRQ state",
+        .body = static_guard_retry,
+    },
+    {
         .name = "smp: every partial trampoline mapping allocation is returned on failure",
         .body = partial_boot_tables_release,
     },
@@ -221,9 +318,8 @@ void partial_boot_tables_release() {
         .body = ap_mechanism_readback,
     },
     {
-        .name = "smp: two CPUs dispatch shared tasks and contend on a real spinlock",
+        .name = "smp: two CPUs initialize one static, dispatch tasks and contend on a spinlock",
         .body = cross_core_dispatch,
     },
 };
-
 }

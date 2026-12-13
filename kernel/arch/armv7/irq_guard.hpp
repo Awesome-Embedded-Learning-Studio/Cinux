@@ -33,6 +33,11 @@ inline unsigned long long SaveAndDisableIrq() {
     return cpsr;
 }
 
+/// CPSR.I is set when maskable interrupts are disabled.
+[[nodiscard]] constexpr bool IrqWasEnabled(unsigned long long snapshot) {
+    return (snapshot & (1ULL << 7U)) == 0;
+}
+
 /**
  * @brief         Puts the interrupt state back as the snapshot found it.
  * @param[in]     snapshot   What SaveAndDisableIrq handed out.

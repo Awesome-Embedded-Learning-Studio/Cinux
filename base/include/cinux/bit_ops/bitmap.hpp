@@ -18,6 +18,9 @@
 
 #include <stdint.h>
 
+#include <algorithm>
+#include <bit>
+
 #include "cinux/bit_ops/bitmask.hpp"
 
 namespace cinux::base::bit {
@@ -110,20 +113,16 @@ public:
      * @ingroup       base_bit_ops
      */
     void adopt(WordMask* words, unsigned long bit_capacity) {
-        words_                     = words;
-        capacity_                  = bit_capacity;
-        count_set_                 = 0;
-        unsigned long const kWords = words_for(bit_capacity);
-        for (unsigned long word_index = 0; word_index < kWords; ++word_index) {
-            unsigned long const kBase = word_index * kWordBits;
-            unsigned long const kLeft = capacity_ - kBase;
-            auto const          kSpan =
-                static_cast<unsigned char>(kLeft < kWordBits ? kLeft : kWordBits);
-            for (unsigned char bit = 0; bit < kSpan; ++bit) {
-                if (words[word_index].has(MaskBit<unsigned long>(bit))) {
-                    ++count_set_;
-                }
-            }
+        words_            = words;
+        capacity_         = bit_capacity;
+        count_set_        = 0;
+        const auto kWhole = bit_capacity / kWordBits;
+        for (unsigned long index = 0; index < kWhole; ++index) {
+            count_set_ += std::popcount(words[index].raw);
+        }
+        const auto kTail = static_cast<unsigned char>(bit_capacity % kWordBits);
+        if (kTail != 0) {
+            count_set_ += std::popcount(words[kWhole].raw & Ones<unsigned long>(kTail));
         }
     }
 
@@ -201,10 +200,7 @@ public:
         }
         unsigned long const kWords    = words_for(capacity_);
         unsigned long const kTailBits = static_cast<unsigned char>(capacity_ % kWordBits);
-        for (unsigned long word_index = 0; word_index < kWords; ++word_index) {
-            words_[word_index] =
-                WordMask{Ones<unsigned long>(static_cast<unsigned char>(kWordBits))};
-        }
+        std::fill_n(words_, kWords, WordMask{~0UL});
         if (kTailBits != 0) {
             words_[kWords - 1] =  // NOLINT(clang-analyzer-security.ArrayBound)
                 WordMask{Ones<unsigned long>(kTailBits)};
@@ -217,10 +213,7 @@ public:
         if (capacity_ == 0) {
             return;
         }
-        unsigned long const kWords = words_for(capacity_);
-        for (unsigned long word_index = 0; word_index < kWords; ++word_index) {
-            words_[word_index] = WordMask{0};
-        }
+        std::fill_n(words_, words_for(capacity_), WordMask{0});
         count_set_ = 0;
     }
 

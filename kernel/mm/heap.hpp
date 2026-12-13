@@ -42,9 +42,9 @@ public:
     /**
      * @brief         Claims a span as the heap's whole world.
      *
-     * @param[in]     base    Span start; the caller guarantees the memory
-     *                        is already mapped and writable.
-     * @param[in]     bytes   Span length, at least one minimal block.
+     * @param[in]     base    Nonzero, 16-byte-aligned start of writable mapped memory.
+     * @param[in]     bytes   Span length in whole 16-byte units, at least one minimal
+     *                        block. The exclusive end must be representable.
      * @return        true when the span became one free block.
      * @note          Re-initializing forgets every earlier allocation.
      * @warning       None

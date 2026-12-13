@@ -45,6 +45,20 @@ TEST("kallsyms: an address inside a symbol names it and reports the depth") {
     ASSERT_EQ(offset, 0x80ULL);
 }
 
+TEST("kallsyms: aliases at the same address select the last entry") {
+    const KallsymEntry kTable[] = {
+        {.addr = 0x1000, .name = "first"},
+        {.addr = 0x1000, .name = "alias"},
+        {.addr = 0x2000, .name = "next"},
+    };
+    cinux::debug::KallsymsInstall(kTable, 3);
+    unsigned long long offset = 0;
+    ASSERT_TRUE(cinux::debug::KallsymsLookup(0x1000, offset) == kTable[1].name);
+    ASSERT_EQ(offset, 0ULL);
+    ASSERT_TRUE(cinux::debug::KallsymsLookup(0x1FFF, offset) == kTable[1].name);
+    ASSERT_EQ(offset, 0xFFFULL);
+}
+
 TEST("kallsyms: the boundary below the first symbol has no name") {
     const KallsymEntry kTable[] = {{.addr = 0x2000, .name = "schedule"}};
     cinux::debug::KallsymsInstall(kTable, 1);

@@ -22,8 +22,14 @@
 
 #include <stdint.h>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <new>
 #include <string_view>
+#include <utility>
 
 #include "cinux/math.hpp"
 #include "cinux/memory.hpp"
@@ -32,12 +38,13 @@
 #include "cinux/result.hpp"
 #include "kernel/fs/dir_tree.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/permissions.hpp"
 #include "kernel/fs/ramfs/ramfs_config.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/proc/credentials.hpp"
-#include "kernel/proc/sync.hpp"
-#include "kernel/time/clock.hpp"
+#include "kernel/proc/spinlock.hpp"
 #include "kernel/syscall/syscall.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace cinux::fs {
 
@@ -66,6 +73,30 @@ struct RamNode : DirNode<RamNode> {
 };
 
 namespace {
+
+// File sizes come from callers. Check before both alignment and allocation,
+// and publish a replacement only after copying existing bytes. A vector's
+// growth cannot report a recoverable allocation failure without exceptions.
+bool reserve_bytes(RamNode& node, unsigned long needed) {
+    if (needed <= node.capacity) {
+        return true;
+    }
+    constexpr auto kMax = static_cast<unsigned long>(std::numeric_limits<std::ptrdiff_t>::max());
+    if (needed > kMax - (kRamfsGrowthAlign - 1)) {
+        return false;
+    }
+    const auto                       kCapacity = base::math::AlignUp(needed, kRamfsGrowthAlign);
+    std::unique_ptr<unsigned char[]> grown{new (std::nothrow) unsigned char[kCapacity]};
+    if (!grown) {
+        return false;
+    }
+    if (node.size != 0) {
+        std::copy_n(node.data.get(), node.size, grown.get());
+    }
+    node.data     = std::move(grown);
+    node.capacity = kCapacity;
+    return true;
+}
 
 void changed(RamNode& node) {
     node.mtime = node.ctime = time::RealtimeNanoseconds() / 1000000000ULL;
@@ -144,7 +175,10 @@ base::Result<RamNode*> make_node(RamNode& root, unsigned long& next_ino, std::st
         return base::KernelError::kAlreadyExists;
     }
 
-    auto* const kNode = new RamNode{};
+    auto* const kNode = new (std::nothrow) RamNode{};
+    if (kNode == nullptr) {
+        return base::KernelError::kOutOfMemory;
+    }
     base::CopyBytes(kNode->name, leaf.data(), leaf.size());
     kNode->type = type;
     kNode->ino  = next_ino++;
@@ -317,7 +351,10 @@ base::Result<FsNode> RamFs::make_file_at(FsNode base, std::string_view name, uns
     if (kAnchor->find(name) != nullptr) {
         return base::KernelError::kAlreadyExists;
     }
-    auto* const kNode = new RamNode{};
+    auto* const kNode = new (std::nothrow) RamNode{};
+    if (kNode == nullptr) {
+        return base::KernelError::kOutOfMemory;
+    }
     base::CopyBytes(kNode->name, name.data(), name.size());
     kNode->type = InodeType::kFile;
     kNode->ino  = next_ino_++;
@@ -448,8 +485,8 @@ base::Result<unsigned long> RamFs::read(FsNode node, unsigned long offset, void*
     if (offset >= kFile->size) {
         return 0UL;
     }
-    const unsigned long kBytes = base::math::Min(count, kFile->size - offset);
-    base::CopyBytes(sink, kFile->data.get() + offset, kBytes);
+    const unsigned long kBytes = std::min(count, kFile->size - offset);
+    std::copy_n(kFile->data.get() + offset, kBytes, static_cast<unsigned char*>(sink));
     const auto now = time::RealtimeNanoseconds() / 1000000000ULL;
     if (kBytes != 0 && (kFile->atime <= kFile->mtime || kFile->atime <= kFile->ctime ||
                         (now >= kFile->atime && now - kFile->atime >= 86400))) {
@@ -482,16 +519,11 @@ base::Result<void> RamFs::truncate(FsNode node, unsigned long length) {
     if (kFile->type != InodeType::kFile) {
         return base::KernelError::kIsADirectory;
     }
-    if (length > kFile->capacity) {
-        auto* grown = new unsigned char[length]{};
-        if (grown == nullptr) {
-            return base::KernelError::kOutOfMemory;
-        }
-        base::CopyBytes(grown, kFile->data.get(), kFile->size);
-        kFile->data.reset(grown);
-        kFile->capacity = length;
-    } else if (length > kFile->size) {
-        base::SetBytes(kFile->data.get() + kFile->size, 0, length - kFile->size);
+    if (!reserve_bytes(*kFile, length)) {
+        return base::KernelError::kOutOfMemory;
+    }
+    if (length > kFile->size) {
+        std::fill_n(kFile->data.get() + kFile->size, length - kFile->size, 0);
     }
     kFile->size = length;
     changed(*kFile);
@@ -508,22 +540,18 @@ base::Result<unsigned long> RamFs::write_locked(FsNode node, unsigned long offse
         return 0UL;
     }
 
-    const unsigned long kNeeded = offset + count;
-    if (kNeeded > kFile->capacity) {
-        const unsigned long kFresh =
-            base::math::Ceil(kNeeded, kRamfsGrowthAlign) * kRamfsGrowthAlign;
-        auto* const kGrown = new unsigned char[kFresh]{};
-        if (kFile->size > 0) {
-            base::CopyBytes(kGrown, kFile->data.get(), kFile->size);
-        }
-        kFile->data.reset(kGrown);
-        kFile->capacity = kFresh;
-    } else if (offset > kFile->size) {
-        base::SetBytes(kFile->data.get() + kFile->size, 0, offset - kFile->size);
+    if (count > std::numeric_limits<unsigned long>::max() - offset) {
+        return base::KernelError::kInvalidArgument;
     }
-
-    base::CopyBytes(kFile->data.get() + offset, source, count);
-    kFile->size = base::math::Max(kFile->size, kNeeded);
+    const unsigned long kNeeded = offset + count;
+    if (!reserve_bytes(*kFile, kNeeded)) {
+        return base::KernelError::kOutOfMemory;
+    }
+    if (offset > kFile->size) {
+        std::fill_n(kFile->data.get() + kFile->size, offset - kFile->size, 0);
+    }
+    std::copy_n(static_cast<const unsigned char*>(source), count, kFile->data.get() + offset);
+    kFile->size = std::max(kFile->size, kNeeded);
     changed(*kFile);
     return count;
 }

@@ -58,6 +58,33 @@ TEST("ramfs: writes land and read back, size follows the tail") {
     ASSERT_EQ(kAfter.value().size, kText.size());
 }
 
+TEST("ramfs: overflowing offsets and unrepresentable allocations preserve the old file") {
+    RamFs      ram;
+    const auto kFile = ram.make_file("guarded");
+    ASSERT_TRUE(kFile.ok());
+    const auto kNode = kFile.value();
+    ASSERT_TRUE(ram.write(kNode, 0, "old", 3).ok());
+    ASSERT_FALSE(ram.write(kNode, ~0UL, "no", 2).ok());
+    ASSERT_FALSE(ram.write(kNode, ~0UL - 1, "x", 1).ok());
+    ASSERT_FALSE(ram.truncate(kNode, ~0UL).ok());
+    char bytes[4]{};
+    ASSERT_EQ(ram.read(kNode, 0, bytes, sizeof(bytes)).value(), 3UL);
+    ASSERT_STREQ(bytes, "old");
+}
+
+TEST("ramfs: shrinking then extending within capacity clears the retired suffix") {
+    RamFs      ram;
+    const auto kNode = ram.make_file("shrink").value();
+    ASSERT_TRUE(ram.write(kNode, 0, "old", 3).ok());
+    char bytes[3]{};
+    ASSERT_TRUE(ram.truncate(kNode, 1).ok());
+    ASSERT_TRUE(ram.truncate(kNode, 3).ok());
+    ASSERT_EQ(ram.read(kNode, 0, bytes, sizeof(bytes)).value(), 3UL);
+    ASSERT_EQ(bytes[0], 'o');
+    ASSERT_EQ(bytes[1], 0);
+    ASSERT_EQ(bytes[2], 0);
+}
+
 TEST("ramfs: reads clamp at the end of the file") {
     RamFs ram;
     ASSERT_TRUE(ram.make_file("tiny").ok());

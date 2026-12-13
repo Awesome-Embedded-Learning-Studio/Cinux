@@ -1,5 +1,6 @@
 #include "kernel/syscall/io/sys_sendfile.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -114,7 +115,7 @@ long long transfer_bytes(Transfer& transfer) {
         if (proc::HasPendingSignal(*CurrentTask())) {
             return total != 0 ? static_cast<long long>(total) : -kEintr;
         }
-        const auto kWant  = base::math::Min(transfer.remaining, sizeof(page));
+        const auto kWant  = std::min<unsigned long>(transfer.remaining, sizeof(page));
         const auto kMoved = transfer_chunk(transfer, {page, kWant});
         if (!kMoved.ok()) {
             return total != 0 ? static_cast<long long>(total) : -ErrnoFrom(kMoved.error());
@@ -168,16 +169,16 @@ long long sendfile_run(const SyscallFrame& frame, long long& position) {
     }
     const auto kMaxTransfer = base::math::AlignDown(
         static_cast<unsigned long>(std::numeric_limits<int>::max()), arch::page::kSize);
-    auto       count       = base::math::Min(static_cast<unsigned long>(frame.r10), kMaxTransfer);
+    auto       count       = std::min(static_cast<unsigned long>(frame.r10), kMaxTransfer);
     const auto kInputRoom  = static_cast<unsigned long>(kMaxOffset - position);
     const auto kOutputRoom = kRegularOutput.value()
                                  ? static_cast<unsigned long>(kMaxOffset) - output.offset
                                  : static_cast<unsigned long>(kMaxOffset);
-    const auto kRoom       = base::math::Min(kInputRoom, kOutputRoom);
+    const auto kRoom       = std::min(kInputRoom, kOutputRoom);
     if (count != 0 && kRoom == 0) {
         return -kEoverflow;
     }
-    count = base::math::Min(count, kRoom);
+    count = std::min(count, kRoom);
     Transfer transfer{
         .input           = input,
         .output          = output,

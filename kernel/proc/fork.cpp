@@ -1,14 +1,16 @@
 #include "kernel/proc/fork.hpp"
 
+#include <memory>
+#include <new>
 #include <utility>
 
 #include "cinux/addr.hpp"
 #include "cinux/assert.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/irq_guard.hpp"
+#include "kernel/arch/kernel_stack.hpp"
 #include "kernel/fs/file_table.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/mm/address_space.hpp"
@@ -18,7 +20,6 @@
 #include "kernel/mm/vma.hpp"
 #include "kernel/proc/proc_config.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/arch/kernel_stack.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
 #include "kernel/syscall/syscall.hpp"
@@ -65,8 +66,8 @@ Task* BuildForkChild(unsigned long long frame_address) {
     if (kStack == cinux::base::PhysAddr{}) {
         return nullptr;
     }
-    base::Own<Task> child = base::MakeOwn<Task>();
-    if (!child.holds()) {
+    std::unique_ptr<Task> child{new (std::nothrow) Task};
+    if (!child || !child->resources_ready()) {
         mm::Pmm::self().free_pages(kStack, kStackOrder);
         return nullptr;
     }

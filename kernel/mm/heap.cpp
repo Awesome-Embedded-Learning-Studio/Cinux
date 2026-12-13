@@ -111,7 +111,8 @@ unsigned long pick_free_block(unsigned long head, unsigned long payload) {
 bool Heap::init(unsigned long base, unsigned long bytes) {
     const arch::IrqGuard kIrq;
     const auto           kLock = lock_.guard();
-    if (base % kPayloadAlign != 0 || bytes < span_bytes(kMinPayload)) {
+    if (base == 0 || base % kPayloadAlign != 0 || bytes % kPayloadAlign != 0 ||
+        bytes < span_bytes(kMinPayload) || bytes > ~0UL - base) {
         return false;
     }
     base_                        = base;
@@ -125,9 +126,14 @@ bool Heap::init(unsigned long base, unsigned long bytes) {
 
 void* Heap::allocate(unsigned long bytes) {
     const arch::IrqGuard kIrq;
-    const auto           kLock   = lock_.guard();
-    unsigned long const  kWanted = round_payload(bytes);
-    unsigned long const  kBlock  = pick_free_block(free_head_, kWanted);
+    const auto           kLock = lock_.guard();
+    // Reject impossible sizes before adding alignment padding. Free payload
+    // excludes at least one header and footer, so rounding cannot wrap.
+    if (bytes > free_bytes_) {
+        return nullptr;
+    }
+    unsigned long const kWanted = round_payload(bytes);
+    unsigned long const kBlock  = pick_free_block(free_head_, kWanted);
     if (kBlock == 0) {
         return nullptr;
     }
@@ -198,7 +204,7 @@ bool Heap::free(void* block) {
 bool Heap::grow(unsigned long new_top) {
     const arch::IrqGuard kIrq;
     const auto           kLock = lock_.guard();
-    if (new_top <= top_ || new_top % kPayloadAlign != 0 ||
+    if (top_ == 0 || new_top <= top_ || new_top % kPayloadAlign != 0 ||
         new_top - top_ < span_bytes(kMinPayload)) {
         return false;
     }

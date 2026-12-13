@@ -17,4 +17,4 @@
 
 #pragma once
 
-#include "cinux/port/space_layout.hpp"
+#include "cinux/port/space_layout.hpp"  // IWYU pragma: export

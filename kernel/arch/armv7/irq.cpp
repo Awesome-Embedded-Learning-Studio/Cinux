@@ -14,41 +14,33 @@
  * @copyright Copyright (c) 2026
  */
 
+#include <charconv>
+#include <limits>
+
 #include "kernel/arch/armv7/gic.hpp"
 #include "kernel/arch/armv7/isr.hpp"
 #include "kernel/arch/armv7/per_cpu.hpp"
 #include "kernel/arch/armv7/syscall_numbers.hpp"
 #include "kernel/arch/armv7/timer.hpp"
-#include "kernel/time/tick.hpp"
-#include "kernel/boot/print.hpp"
 #include "kernel/arch/armv7/uart.hpp"
 #include "kernel/arch/armv7/uart_input.hpp"
 #include "kernel/arch/armv7/user_trap.hpp"
+#include "kernel/boot/print.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/time/clock.hpp"
+#include "kernel/time/tick.hpp"
 
 namespace {
 
 unsigned long g_ticks = 0;
 
 void print_unsigned(unsigned long value) {
-    char          digits[24];
-    unsigned long count = 0;
-    if (value == 0) {
-        cinux::armv7::UartPutChar('0');
-        return;
-    }
-    while (value != 0) {
-        digits[count] = static_cast<char>('0' + (value % 10));
-        value /= 10;
-        ++count;
-    }
-    while (count != 0) {
-        --count;
-        cinux::armv7::UartPutChar(digits[count]);
+    char       digits[std::numeric_limits<unsigned long>::digits10 + 1];
+    const auto kEnd = std::to_chars(digits, digits + sizeof(digits), value);
+    for (const char* next = digits; next != kEnd.ptr; ++next) {
+        cinux::armv7::UartPutChar(*next);
     }
 }
-
 
 namespace {
 /// The tick ear is the station ladder's: open from boot so "tick N"

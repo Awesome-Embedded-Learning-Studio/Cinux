@@ -31,6 +31,7 @@
 
 #include "cinux/container/self_list.hpp"
 #include "cinux/container/static_stack.hpp"
+#include "cinux/result.hpp"
 #include "cinux/scoped_guard.hpp"
 #include "cinux/singleton.hpp"
 #include "cinux/spin_mutex.hpp"
@@ -166,6 +167,10 @@ public:
      * @ingroup       kernel_proc
      */
     bool seat(Task& task, bool runnable = true, bool initial_process = false);
+
+    /// Consume a freshly built, parentless worker. A full ready queue rolls
+    /// back registration and returns the task and stack to the switch sink.
+    [[nodiscard]] base::Result<void> launch(Task* worker);
 
     /**
      * @brief   Ready-row refusals since boot.
@@ -612,6 +617,8 @@ private:
     void                rotate_from_interrupt();
     void                park_current();
     [[nodiscard]] Task* pick_next();
+    void                retry_wakes();
+    bool                deferred_wakes_ = false;
     /// Scans the offspring roll for the one zombie the request names.
     /// Thread-group members (pid other than tgid) are never eligible:
     /// they exit straight to reclaim, and a joiner watches the tid

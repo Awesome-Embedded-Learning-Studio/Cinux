@@ -5,6 +5,7 @@
 
 .syntax unified
 .arm
+#include "context_vfp.inc"
 .section .text.context_switch, "ax"
 .global ContextSwitch
 
@@ -18,6 +19,8 @@
 @ written in System mode, where r14 names the user bank.
 ContextSwitch:
     stmia   r0, {r4-r11, sp, lr}
+    save_preserved_vfp r0, r2
+    load_preserved_vfp r1, r2
     mrs     r2, spsr
     str     r2, [r0, #40]
     mrs     r2, cpsr                @ the gate rides the image, the way
@@ -51,6 +54,8 @@ ContextSwitch:
 .global ContextSwitchIntoUser
 ContextSwitchIntoUser:
     stmia   r0, {r4-r11, sp, lr}
+    save_preserved_vfp r0, r2
+    load_preserved_vfp r1, r2
     mrs     r2, spsr
     str     r2, [r0, #40]
     cps     #0x1F

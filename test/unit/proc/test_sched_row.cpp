@@ -77,8 +77,22 @@ void RowSink::return_to_main(cinux::proc::Task& outgoing) {
     static_cast<void>(outgoing);
 }
 
+cinux::proc::Task& rejected() {
+    static cinux::proc::Task task;
+    return task;
+}
+
+cinux::proc::Task& deferred() {
+    static cinux::proc::Task task;
+    return task;
+}
+
+unsigned g_reclaimed = 0;
+
 void RowSink::reclaim(cinux::proc::Task& dead) {
-    static_cast<void>(dead);
+    if (&dead == &rejected()) {
+        ++g_reclaimed;
+    }
 }
 
 cinux::proc::Task g_fillers[cinux::proc::kReadyQueueCapacity + 1];
@@ -108,8 +122,8 @@ void run_row_overflow_body() {
     ASSERT_EQ(g_fillers[kReadyQueueCapacity].state, TaskState::kBlocked);
     ASSERT_EQ(scheduler.ready_refusals(), kBefore + 1ULL);
 
-    // A wakeup into a full row is dropped and counted; the sleeper
-    // stays blocked and consistent.
+    // A wakeup into a full row is deferred and counted. An explicit
+    // retry can also claim a slot before the next pick.
     scheduler.unblock(g_sleeper);
     ASSERT_EQ(g_sleeper.state, TaskState::kBlocked);
     ASSERT_EQ(scheduler.ready_refusals(), kBefore + 2ULL);
@@ -127,12 +141,23 @@ void run_row_overflow_body() {
     ASSERT_EQ(g_sleeper.state, TaskState::kReady);
     ASSERT_EQ(scheduler.ready_refusals(), kBefore + 3ULL);
 
+    // A worker's refused launch is transactional, unlike seat().
+    ASSERT_FALSE(scheduler.launch(nullptr).ok());
+    ASSERT_FALSE(scheduler.launch(&rejected()).ok());
+    ASSERT_EQ(g_reclaimed, 1U);
+    ASSERT_EQ(rejected().state, TaskState::kDead);
+    ASSERT_FALSE(scheduler.with_task(rejected().pid, [](Task&) {}));
+    ASSERT_TRUE(scheduler.seat(deferred(), false));
+    scheduler.unblock(deferred());
+    ASSERT_EQ(deferred().state, TaskState::kBlocked);
     scheduler.exit_current();
 }
 
 TEST("sched row: overflow refuses, counts, and recovers without halting") {
     RowWorld world;
     world.run(run_row_overflow_body);
+    ASSERT_EQ(deferred().state, cinux::proc::TaskState::kDead);
+    ASSERT_EQ(g_reclaimed, 1U);
 }
 
 }  // namespace

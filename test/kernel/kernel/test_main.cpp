@@ -21,10 +21,11 @@
 #if defined(KTEST_STAGE_MM) || defined(KTEST_STAGE_PROC) || defined(KTEST_STAGE_BLOCK) ||          \
     defined(KTEST_STAGE_IRQ) || defined(KTEST_STAGE_KEYBOARD)
 #    include "kernel/arch/cpuid.hpp"
-#    include "kernel/arch/x86_64/ex_table.hpp"
 #    include "kernel/arch/instructions.hpp"
+#    include "kernel/arch/x86_64/ex_table.hpp"
 #    include "kernel/arch/x86_64/msr.hpp"
 #    include "kernel/drivers/serial/serial.hpp"
+#    include "kernel/lib/runtime/lifetime.hpp"
 #    include "kernel/mm/heap_runtime.hpp"
 #    include "kernel/mm/pmm.hpp"
 #    include "kernel/syscall/uaccess.hpp"
@@ -66,6 +67,7 @@ void Main(const cinux::boot::BootInfo& info) {
         cinux::print::Println("[ktest] heap bring-up failed");
         cinux::arch::Halt();
     }
+    cinux::runtime::RunConstructors();
 #else
     cinux::mm::MapFramebufferDoor(info);
     cinux::console::InitConsole(info);

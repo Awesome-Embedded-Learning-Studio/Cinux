@@ -28,7 +28,14 @@ SECTIONS
         KEEP(*(.rodata.font))
         *(.rodata*)
     } :image
-    .data   : { *(.data*) } :image
+    .data : {
+        *(.data*)
+        . = ALIGN(4);
+        g_constructors_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        g_constructors_end = .;
+    } :image
 
     .bss (NOLOAD) : {
         __bss_start = .;
@@ -61,4 +68,11 @@ SECTIONS
         . += 4K;
         __und_stack_top = .;
     } :image
+
+    /* Startup handles .init_array only. No legacy CRT, loader or kernel TLS. */
+    .unsupported_runtime : {
+        KEEP(*(.preinit_array* .fini_array* .ctors* .dtors*))
+        KEEP(*(.tdata* .tbss* .interp .dynamic .dynsym))
+    } :image
+    ASSERT(SIZEOF(.unsupported_runtime) == 0, "kernel requires unsupported CRT, TLS or dynamic loading")
 }

@@ -2,8 +2,8 @@
 
 #include "cinux/assert.hpp"
 #include "cinux/result.hpp"
-#include "kernel/arch/init.hpp"
 #include "kernel/arch/halt.hpp"
+#include "kernel/arch/init.hpp"
 #include "kernel/boot/boot_info.hpp"
 #include "kernel/boot/print.hpp"
 #include "kernel/console/screen.hpp"
@@ -15,15 +15,16 @@
 #include "kernel/drivers/net/loopback.hpp"
 #include "kernel/drivers/nvme/nvme.hpp"
 #include "kernel/drivers/nvme/nvme_config.hpp"
-#include "kernel/platform/bus.hpp"
 #include "kernel/drivers/serial/serial.hpp"
 #include "kernel/drivers/usb/usb_keyboard.hpp"
 #include "kernel/drivers/usb/xhci.hpp"
 #include "kernel/interrupt/irq.hpp"
+#include "kernel/lib/runtime/lifetime.hpp"
 #include "kernel/mm/heap_runtime.hpp"
 #include "kernel/mm/pmm.hpp"
 #include "kernel/mm/vmm.hpp"
 #include "kernel/net/net_world.hpp"
+#include "kernel/platform/bus.hpp"
 #include "kernel/proc/fault_diagnose.hpp"
 #include "kernel/proc/fault_resolve.hpp"
 #include "kernel/proc/lockdep.hpp"
@@ -80,6 +81,13 @@ constexpr InitStep kInitSteps[] = {
         .name = "heap",
         .run  = +[](const BootInfo* info) -> const BootInfo* {
             return mm::BringUpHeap() ? info : nullptr;
+        },
+    },
+    {
+        .name = "C++ constructors",
+        .run  = +[](const BootInfo* info) -> const BootInfo* {
+            runtime::RunConstructors();
+            return info;
         },
     },
     {

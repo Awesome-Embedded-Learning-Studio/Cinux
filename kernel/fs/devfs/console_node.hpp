@@ -18,7 +18,12 @@
 
 #pragma once
 
+#include "cinux/result.hpp"
+
 namespace cinux::fs {
+
+/// Nonblocking input shared by devfs and the kernel's standard input stream.
+[[nodiscard]] base::Result<unsigned long> ReadConsole(void* sink, unsigned long count);
 
 /**
  * @brief   Seats the console device with the device model.

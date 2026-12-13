@@ -13,12 +13,14 @@
 
 .syntax unified
 .arm
+#include "context_vfp.inc"
 
 .section .text.user_entry, "ax"
 .global EnterUserModeWithReturn
 
 EnterUserModeWithReturn:
     stmia   r2, {r4-r11, sp, lr}
+    save_preserved_vfp r2, r3
     cps     #0x1F                   @ System mode: r14 is the user's
     mov     r3, lr
     cps     #0x13
@@ -56,6 +58,7 @@ ResumeTrap:
 .global SaveContextResumeTrap
 SaveContextResumeTrap:
     stmia   r0, {r4-r11, sp, lr}
+    save_preserved_vfp r0, r2
     mrs     r2, spsr
     str     r2, [r0, #40]
     cps     #0x1F

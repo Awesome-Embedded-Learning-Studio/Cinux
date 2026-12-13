@@ -1,6 +1,7 @@
 #include "kernel/loader/exec_arguments.hpp"
 
-#include "cinux/math.hpp"
+#include <algorithm>
+
 #include "cinux/result.hpp"
 #include "kernel/proc/proc_config.hpp"
 
@@ -11,9 +12,10 @@ base::Result<unsigned long> ArgumentStringBudget(unsigned long long stack_limit,
         return base::KernelError::kInvalidArgument;
     }
     const auto kLimit =
-        base::math::Max(base::math::Min(proc::kDefaultStackCeiling / 4 * 3, stack_limit / 4),
-                        static_cast<unsigned long long>(kMaxArgumentStringBytes));
-    const auto kPointers = (base::math::Max(argc, 1UL) + envc) * sizeof(unsigned long);
+        std::clamp(stack_limit / 4, static_cast<unsigned long long>(kMaxArgumentStringBytes),
+                   proc::kDefaultStackCeiling / 4 * 3);
+    const auto kPointers =
+        (std::max(argc, 1UL) + static_cast<unsigned long long>(envc)) * sizeof(unsigned long);
     if (kLimit <= kPointers) {
         return base::KernelError::kInvalidArgument;
     }

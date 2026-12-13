@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <chrono>
+#include <new>
 
 #include "cinux/byte_order.hpp"
 #include "cinux/memory.hpp"
@@ -22,10 +24,10 @@
 #include "kernel/proc/signals.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/signal.hpp"
-#include "kernel/time/clock.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
 #include "kernel/syscall/uaccess.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace cinux::syscall {
 
@@ -270,13 +272,14 @@ long long make_local_socket(Word type, Word protocol, base::Shared<net::Socket>&
 
 long long make_inet_dgram_socket(Word protocol, base::Shared<net::Socket>& socket) {
     if (protocol == 0 || protocol == static_cast<Word>(net::kIpv4ProtocolUdp)) {
-        socket = base::Shared<net::Socket>{new net::UdpSocket(net::NetWorld::self().udp())};
+        socket = base::Shared<net::Socket>{new (std::nothrow)
+                                               net::UdpSocket(net::NetWorld::self().udp())};
         return 0;
     }
     if (protocol != kIpProtoIcmp) {
         return -kEprotonosupport;
     }
-    auto* ping = new net::PingSocket(net::NetWorld::self().raw());
+    auto* ping = new (std::nothrow) net::PingSocket(net::NetWorld::self().raw());
     socket     = base::Shared<net::Socket>{ping};
     if (ping == nullptr || !ping->seated()) {
         return -kEnomem;
@@ -306,7 +309,8 @@ long long HandleSocket(const SyscallFrame& frame) {
         if (kProtocol != 0 && kProtocol != static_cast<Word>(net::kIpv4ProtocolTcp)) {
             return -kEprotonosupport;
         }
-        socket = base::Shared<net::Socket>{new net::TcpSocket(net::NetWorld::self().tcp())};
+        socket = base::Shared<net::Socket>{new (std::nothrow)
+                                               net::TcpSocket(net::NetWorld::self().tcp())};
     } else if (kPlainType == static_cast<Word>(net::kSockDgram)) {
         const auto kMade = make_inet_dgram_socket(kProtocol, socket);
         if (kMade != 0) {
@@ -319,7 +323,7 @@ long long HandleSocket(const SyscallFrame& frame) {
         if (kProtocol != kIpProtoIcmp) {
             return -kEprotonosupport;
         }
-        auto* raw = new net::RawSocket(net::NetWorld::self().raw());
+        auto* raw = new (std::nothrow) net::RawSocket(net::NetWorld::self().raw());
         socket    = base::Shared<net::Socket>{raw};
         if (raw == nullptr || !raw->seated()) {
             return -kEnomem;
@@ -397,9 +401,8 @@ long long HandleConnect(const SyscallFrame& frame) {
     if (!kNamed.ok()) {
         return errno_of_socket(kNamed.error());
     }
-    const unsigned long long kDeadline =
-        time::MonotonicNanoseconds() + (75ULL * 1000ULL * 1000ULL * 1000ULL);
-    while (socket->handshake_pending() && time::MonotonicNanoseconds() < kDeadline) {
+    const auto kDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{75};
+    while (socket->handshake_pending() && std::chrono::steady_clock::now() < kDeadline) {
         proc::Scheduler::self().yield();
     }
     if (socket->handshake_failed()) {

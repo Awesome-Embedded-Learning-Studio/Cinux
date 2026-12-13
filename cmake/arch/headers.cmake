@@ -19,7 +19,7 @@ function(cinux_forward_headers group prefix)
             message(FATAL_ERROR "Missing ${group} backend: ${backend}")
         endif()
         file(GENERATE OUTPUT "${CINUX_GENERATED_DIR}/cinux/${group}/${header}.hpp"
-             CONTENT "#pragma once\n#include \"${backend}\"\n")
+             CONTENT "#pragma once\n#include \"${backend}\"  // IWYU pragma: export\n")
     endforeach()
 endfunction()
 

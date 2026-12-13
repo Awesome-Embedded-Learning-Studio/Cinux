@@ -1,10 +1,9 @@
-#include "kernel/arch/abi.hpp"
 #include "kernel/loader/loader.hpp"
 
-#include "kernel/arch/random.hpp"
-
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 #include "cinux/math.hpp"
 #include "cinux/memory.hpp"
@@ -13,6 +12,8 @@
 #include "cinux/shared.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/arch/page_entry.hpp"
+#include "kernel/arch/random.hpp"
+#include "kernel/arch/space.hpp"
 #include "kernel/fs/open_file.hpp"
 #include "kernel/loader/elf_layout.hpp"
 #include "kernel/mm/address_space.hpp"
@@ -109,9 +110,7 @@ bool map_segment(const LoadWorld& world, const ElfSegment& segment,
         base::SetBytes(kBytes, 0, kSize);
         const unsigned long long kFileOff =
             segment.file_offset + (kWholeEnd - kSegmentVa);
-        const unsigned long long kCount =
-            base::math::Min(kFileEnd - kWholeEnd,
-                            static_cast<unsigned long long>(kSize));
+        const unsigned long long kCount = std::min<std::uint64_t>(kFileEnd - kWholeEnd, kSize);
         const base::Result<unsigned long> kRead = world.file_ops->read(
             world.file_self, world.file, kFileOff, kBytes, kCount);
         if (!kRead.ok() || kRead.value() != kCount ||
@@ -156,7 +155,7 @@ bool LoadElfIntoSpace(const std::uint8_t* data, std::size_t bytes, const LoadWor
     base::Shared<fs::OpenFile> backing;
     if (world.file_ops != nullptr) {
         backing = base::Shared<fs::OpenFile>(
-            new fs::OpenFile(world.file_ops, world.file_self, world.file));
+            new (std::nothrow) fs::OpenFile(world.file_ops, world.file_self, world.file));
         if (!backing.holds()) {
             return false;
         }

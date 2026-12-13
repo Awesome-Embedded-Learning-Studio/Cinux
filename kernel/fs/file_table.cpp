@@ -10,13 +10,16 @@
  */
 #include "kernel/fs/file_table.hpp"
 
+#include <algorithm>
+#include <bit>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include "cinux/assert.hpp"
 #include "cinux/bit_ops/bitmap.hpp"
 #include "cinux/container/slot_table.hpp"
 #include "cinux/math.hpp"
-#include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/irq_guard.hpp"
@@ -25,9 +28,10 @@
 
 namespace cinux::fs {
 namespace {
-constexpr unsigned long kChunkSlots = sizeof(base::bit::WordMask) * 8;
+constexpr unsigned long kChunkSlots = base::bit::kWordBits;
 }
 
+// The bitmap points into its own chunk. Growing the vector moves only the owners.
 struct FileTable::Chunk {
     Chunk() { cloexec.init(&word, kChunkSlots); }
     base::container::SlotTable<base::Shared<OpenFile>, kChunkSlots> slots;
@@ -52,7 +56,7 @@ FileTable::~FileTable() {
 
 FileTable::Chunk* FileTable::chunk_locked(unsigned long descriptor) const {
     const auto kIndex = descriptor / kChunkSlots;
-    return kIndex < chunk_count_ ? chunks_[kIndex] : nullptr;
+    return kIndex < chunks_.size() ? chunks_[kIndex].get() : nullptr;
 }
 
 FileTable::Chunk* FileTable::ensure_chunk_locked(unsigned long descriptor) {
@@ -60,26 +64,20 @@ FileTable::Chunk* FileTable::ensure_chunk_locked(unsigned long descriptor) {
         return nullptr;
     }
     const auto kIndex = descriptor / kChunkSlots;
-    if (kIndex >= chunk_count_) {
-        const auto          kCount = base::math::Min(base::math::Max(kIndex + 1, chunk_count_ * 2),
-                                                     kFileTableMax / kChunkSlots);
-        base::Own<Chunk*[]> fresh(new Chunk*[kCount]);
-        for (unsigned long index = 0; index < kCount; ++index) {
-            fresh[index] = index < chunk_count_ ? chunks_[index] : nullptr;
-        }
-        chunks_      = std::move(fresh);
-        chunk_count_ = kCount;
+    if (kIndex >= chunks_.size()) {
+        chunks_.resize(kIndex + 1);
     }
-    if (chunks_[kIndex] == nullptr) {
-        chunks_[kIndex] = new Chunk();
+    auto& chunk = chunks_[kIndex];
+    if (!chunk) {
+        chunk = std::make_unique<Chunk>();
     }
-    return chunks_[kIndex];
+    return chunk.get();
 }
 
 base::Result<unsigned long> FileTable::vacant_locked(unsigned long floor,
                                                      unsigned long limit) const {
-    const auto kLimit = base::math::Min(limit, kFileTableMax);
-    for (unsigned long descriptor = base::math::Max(floor, next_fd_); descriptor < kLimit;) {
+    const auto kLimit = std::min(limit, kFileTableMax);
+    for (unsigned long descriptor = std::max(floor, next_fd_); descriptor < kLimit;) {
         const auto* const kChunk = chunk_locked(descriptor);
         if (kChunk == nullptr) {
             return descriptor;
@@ -105,7 +103,7 @@ base::Result<unsigned long> FileTable::alloc(const FsOps* ops, void* backend, Fs
             return kFree.error();
         }
     }
-    const base::Shared<OpenFile> kFresh{new OpenFile(ops, backend, node)};
+    const auto kFresh = base::MakeShared<OpenFile>(ops, backend, node);
     kFresh->lifetime = std::move(options.lifetime);
     if (ops != nullptr) {
         ops->retain(backend, node);
@@ -190,7 +188,7 @@ base::Shared<OpenFile> FileTable::detach_locked(unsigned long descriptor) {
     if (auto* slot = kChunk->slots.get(kLocal); slot != nullptr) {
         held = std::move(*slot);
         base::safety::Check(kChunk->slots.erase(kLocal), "live descriptor lost its slot");
-        next_fd_ = base::math::Min(next_fd_, descriptor);
+        next_fd_ = std::min(next_fd_, descriptor);
     }
     kChunk->cloexec.clear(kLocal);
     return held;
@@ -210,17 +208,12 @@ base::Result<void> FileTable::free(unsigned long descriptor) {
 }
 
 void FileTable::close_all() {
-    base::Own<Chunk*[]> held;
-    unsigned long       count = 0;
+    // A backend can reenter this table when the last open is destroyed.
+    decltype(chunks_) held;
     {
         const TableGuard kGuard(*this);
-        held         = std::move(chunks_);
-        count        = chunk_count_;
-        chunk_count_ = 0;
-        next_fd_     = 0;
-    }
-    for (unsigned long index = 0; index < count; ++index) {
-        delete held[index];
+        held.swap(chunks_);
+        next_fd_ = 0;
     }
 }
 
@@ -247,32 +240,44 @@ bool FileTable::cloexec(unsigned long descriptor) const {
 
 unsigned long FileTable::capacity() const {
     const TableGuard kGuard(*this);
-    return chunk_count_ * kChunkSlots;
+    return chunks_.size() * kChunkSlots;
 }
 
 void FileTable::close_on_exec() {
-    base::Own<base::Shared<OpenFile>[]> held;
+    std::vector<base::Shared<OpenFile>> held;
     {
         const TableGuard kGuard(*this);
-        const auto       kCapacity = chunk_count_ * kChunkSlots;
-        if (kCapacity == 0) {
+        // A single high descriptor must not allocate a hold for every gap below it.
+        unsigned long    armed = 0;
+        for (const auto& chunk : chunks_) {
+            if (chunk) {
+                armed += chunk->cloexec.set_count();
+            }
+        }
+        if (armed == 0) {
             return;
         }
-        held.reset(new base::Shared<OpenFile>[kCapacity]);
-        for (unsigned long descriptor = 0; descriptor < kCapacity; ++descriptor) {
-            const auto* const kChunk = chunk_locked(descriptor);
-            if (kChunk != nullptr && kChunk->cloexec.test(descriptor % kChunkSlots)) {
-                held[descriptor] = detach_locked(descriptor);
+        held.reserve(armed);
+        for (unsigned long index = 0; index < chunks_.size(); ++index) {
+            const auto* const kChunk = chunks_[index].get();
+            if (kChunk == nullptr) {
+                continue;
+            }
+            // detach_locked clears the selected bit before the next iteration.
+            while (kChunk->word.raw != 0) {
+                const auto kLocal = static_cast<unsigned long>(std::countr_zero(kChunk->word.raw));
+                held.push_back(detach_locked((index * kChunkSlots) + kLocal));
             }
         }
     }
 }
 
 base::Shared<FileTable> FileTable::clone() {
-    const base::Shared<FileTable> kCopy{new FileTable()};
-    const TableGuard              kGuard(*this);
-    for (unsigned long index = 0; index < chunk_count_; ++index) {
-        const auto* const kChunk = chunks_[index];
+    const auto       kCopy = base::MakeShared<FileTable>();
+    const TableGuard kGuard(*this);
+    kCopy->chunks_.resize(chunks_.size());
+    for (unsigned long index = 0; index < chunks_.size(); ++index) {
+        const auto* const kChunk = chunks_[index].get();
         if (kChunk == nullptr) {
             continue;
         }

@@ -15,4 +15,4 @@
 
 #pragma once
 
-#include "cinux/port/smp_control.hpp"
+#include "cinux/port/smp_control.hpp"  // IWYU pragma: export

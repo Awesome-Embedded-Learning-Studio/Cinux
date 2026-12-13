@@ -1,5 +1,11 @@
 #include "kernel/proc/sched_class.hpp"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <ranges>
+#include <span>
 #include <utility>
 
 #include "kernel/arch/per_cpu.hpp"
@@ -10,63 +16,51 @@ namespace cinux::proc {
 
 namespace {
 
+// A fixed row never allocates in the IRQ path. Only the active prefix
+// participates in searches and a task owned by another CPU stays queued.
 class ClassQueue {
+    using Row = std::span<Task*>;
+
 public:
     bool push(Task& task) {
-        if (count_ == kReadyQueueCapacity) {
+        if (count_ == slots_.size()) {
             return false;
         }
-        slots_[count_] = &task;
-        count_++;
+        slots_[count_++] = &task;
         return true;
     }
 
-    Task* take_at(unsigned long long slot) {
-        Task* const kChosen = slots_[slot];
-        for (unsigned long long i = slot; i + 1 < count_; ++i) {
-            slots_[i] = slots_[i + 1];
-        }
-        count_--;
-        return kChosen;
-    }
+    Task* take_front() { return take(std::ranges::find_if(active(), available)); }
 
-    Task* take_front() {
-        for (unsigned long long slot = 0; slot < count_; ++slot) {
-            if (available(*slots_[slot])) {
-                return take_at(slot);
-            }
-        }
-        return nullptr;
-    }
-
-    bool remove(Task& task) {
-        for (unsigned long long i = 0; i < count_; ++i) {
-            if (slots_[i] == &task) {
-                take_at(i);
-                return true;
-            }
-        }
-        return false;
-    }
+    bool remove(Task& task) { return take(std::ranges::find(active(), &task)) != nullptr; }
 
     Task* take_best_priority() {
-        unsigned long long best = count_;
-        for (unsigned long long i = 0; i < count_; ++i) {
-            if (available(*slots_[i]) &&
-                (best == count_ || slots_[i]->priority < slots_[best]->priority)) {
-                best = i;
-            }
-        }
-        return best == count_ ? nullptr : take_at(best);
+        // min_element returns the first minimum, keeping FIFO order on ties.
+        auto candidates = active() | std::views::filter(available);
+        return take(std::ranges::min_element(candidates, {}, &Task::priority).base());
     }
 
 private:
-    static bool available(const Task& task) {
-        const int kOwner = __atomic_load_n(&task.on_cpu, __ATOMIC_ACQUIRE);
+    Row active() { return Row{slots_}.first(count_); }
+
+    Task* take(Row::iterator pos) {
+        const auto kEnd = active().end();
+        if (pos == kEnd) {
+            return nullptr;
+        }
+        auto* const kChosen = *pos;
+        std::move(pos + 1, kEnd, pos);
+        --count_;
+        return kChosen;
+    }
+
+    static bool available(const Task* task) {
+        const int kOwner = std::atomic_ref(task->on_cpu).load(std::memory_order_acquire);
         return kOwner == -1 || std::cmp_equal(kOwner, arch::per_cpu::PerCpu::self().cpu_id);
     }
-    Task*              slots_[kReadyQueueCapacity] = {};
-    unsigned long long count_                      = 0;
+
+    std::array<Task*, kReadyQueueCapacity> slots_{};
+    std::size_t                            count_{};
 };
 
 class FifoClass final : public SchedulingClass {

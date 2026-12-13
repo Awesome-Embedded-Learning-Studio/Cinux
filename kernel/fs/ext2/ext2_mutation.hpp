@@ -4,7 +4,9 @@
  * @ingroup kernel_fs
  */
 #pragma once
-#include "cinux/own.hpp"
+#include <array>
+#include <memory>
+
 #include "kernel/drivers/block/block_cache.hpp"
 #include "kernel/fs/ext2/ext2.hpp"
 namespace cinux::fs::ext2 {
@@ -31,11 +33,11 @@ public:
 private:
     struct State {
         Superblock      superblock;
-        GroupDescriptor groups[kMaxGroups];
+        std::array<GroupDescriptor, kMaxGroups> groups;
     };
     Ext2&                     volume_;
     driver::BlockCache::Batch batch_;
-    base::Own<State>          before_;
+    std::unique_ptr<State>    before_;
     bool                      committed_ = false;
     bool                      failed_    = false;
 };

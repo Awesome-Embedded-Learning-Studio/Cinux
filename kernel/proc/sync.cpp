@@ -130,14 +130,6 @@ void Spinlock::set_name(const char* label) {
     ledger.name_lock(this, label);
 }
 
-void SpinLockPolicy::enter(State& state) {
-    state.lock.lock();
-}
-
-void SpinLockPolicy::exit(State& state) {
-    state.lock.unlock();
-}
-
 SpinGuard Spinlock::guard() {
     return SpinGuard(*this);
 }
@@ -180,14 +172,6 @@ void Mutex::unlock() {
         return;
     }
     owner_ = nullptr;
-}
-
-void MutexLockPolicy::enter(State& state) {
-    state.mutex.lock();
-}
-
-void MutexLockPolicy::exit(State& state) {
-    state.mutex.unlock();
 }
 
 MutexGuard Mutex::guard() {
