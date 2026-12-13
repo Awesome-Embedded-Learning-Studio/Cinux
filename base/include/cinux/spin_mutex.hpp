@@ -11,8 +11,7 @@
 #pragma once
 
 #include <atomic>
-
-#include "cinux/scoped_guard.hpp"
+#include <mutex>
 
 namespace cinux::base {
 
@@ -22,24 +21,13 @@ namespace cinux::base {
  * @ingroup base_utility
  */
 class SpinMutex {
-    /** @brief Mutex acquisition policy for the shared guard. */
-    struct LockPolicy {
-        /** @brief Mutex whose ownership follows the scope. */
-        struct State {
-            SpinMutex& mutex;
-        };
-        static void enter(State& state) { state.mutex.lock(); }
-        /** @brief Release the mutex acquired by enter. */
-        static void exit(State& state) { state.mutex.unlock(); }
-    };
-
 public:
     /**
-     * @brief Hold one mutex through the shared scope-guard shell.
+     * @brief Hold one mutex for the enclosing scope.
      * @since 0.3.0
      * @ingroup base_utility
      */
-    using Guard = ScopedGuard<LockPolicy>;
+    using Guard = std::scoped_lock<SpinMutex>;
 
     /**
      * @brief Wait until exclusive ownership is acquired.

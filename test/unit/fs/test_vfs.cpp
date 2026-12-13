@@ -1,10 +1,10 @@
+#include <memory>
 #include <string>
 #include <string_view>
 
-#include "framework.hpp"
-#include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
+#include "framework.hpp"
 #include "kernel/fs/fs_config.hpp"
 #include "kernel/fs/mount_lease.hpp"
 #include "kernel/fs/vfs.hpp"
@@ -102,7 +102,7 @@ TEST("vfs: whole-file reads preserve lookup, stat and read errors") {
     FakeFs                            backend;
     const cinux::fs::FsOps            kOps = cinux::fs::EraseFs<FakeFs>();
     const cinux::fs::FsView           kView{.ops = &kOps, .self = &backend, .rest = "missing"};
-    cinux::base::Own<unsigned char[]> bytes;
+    std::unique_ptr<unsigned char[]>  bytes;
     unsigned long                     count = 99;
     backend.lookup_error                    = cinux::base::KernelError::kNotFound;
     auto result                             = cinux::fs::ReadWholeFile(kView, bytes, count);
@@ -118,7 +118,7 @@ TEST("vfs: whole-file reads preserve lookup, stat and read errors") {
     result             = cinux::fs::ReadWholeFile(kView, bytes, count);
     ASSERT_FALSE(result.ok());
     ASSERT_EQ(result.error(), cinux::base::KernelError::kIOError);
-    ASSERT_FALSE(bytes.holds());
+    ASSERT_TRUE(bytes == nullptr);
     ASSERT_EQ(count, 99UL);
 }
 
@@ -126,14 +126,14 @@ TEST("vfs: whole-file reads reject short images and publish complete buffers") {
     FakeFs                            backend;
     const cinux::fs::FsOps            kOps = cinux::fs::EraseFs<FakeFs>();
     const cinux::fs::FsView           kView{.ops = &kOps, .self = &backend, .rest = "program"};
-    cinux::base::Own<unsigned char[]> bytes;
+    std::unique_ptr<unsigned char[]>  bytes;
     unsigned long                     count = 99;
     backend.file_bytes                      = 32;
     backend.read_bytes                      = 16;
     const auto kResult                      = cinux::fs::ReadWholeFile(kView, bytes, count);
     ASSERT_FALSE(kResult.ok());
     ASSERT_EQ(kResult.error(), cinux::base::KernelError::kIOError);
-    ASSERT_FALSE(bytes.holds());
+    ASSERT_TRUE(bytes == nullptr);
     ASSERT_EQ(count, 99UL);
     backend.read_bytes = backend.file_bytes;
     ASSERT_TRUE(cinux::fs::ReadWholeFile(kView, bytes, count).ok());
@@ -286,9 +286,9 @@ int main() {
     return cinux::test::RunAll();
 }
 
-static void check_prefix_contents(const FakeFs&                            backend,
-                                  const cinux::base::Own<unsigned char[]>& bytes,
-                                  unsigned long                            count) {
+static void check_prefix_contents(const FakeFs&                           backend,
+                                  const std::unique_ptr<unsigned char[]>& bytes,
+                                  unsigned long                           count) {
     ASSERT_EQ(backend.requested_bytes, 64UL);
     ASSERT_EQ(count, 64UL);
     ASSERT_EQ(bytes[63], 63U);
@@ -300,7 +300,7 @@ TEST("vfs: prefix reads cap I/O and preserve the prior buffer on a short read") 
     const cinux::fs::FsView kView{.ops = &kOps, .self = &backend, .rest = "image"};
     backend.file_bytes = 1024UL * 1024;
     backend.read_bytes = 64;
-    cinux::base::Own<unsigned char[]> bytes;
+    std::unique_ptr<unsigned char[]>  bytes;
     unsigned long                     count = 0;
     ASSERT_TRUE(cinux::fs::ReadFilePrefix(kView, 64, bytes, count).ok());
     check_prefix_contents(backend, bytes, count);

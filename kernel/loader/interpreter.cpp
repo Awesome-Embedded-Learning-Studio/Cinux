@@ -1,4 +1,5 @@
-#include "cinux/own.hpp"
+#include <memory>
+
 #include "cinux/result.hpp"
 #include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/vfs.hpp"
@@ -21,7 +22,7 @@ base::Result<EntryFacts> LoadInterpreter(const char* path, const mm::AddressSpac
         return kView.error();
     }
     unsigned long              image_bytes = 0;
-    base::Own<unsigned char[]> image;
+    std::unique_ptr<unsigned char[]> image;
     const auto                 kRead = fs::ReadFilePrefix(kView.value(), 65536, image, image_bytes);
     if (!kRead.ok()) {
         return kRead.error();

@@ -153,6 +153,19 @@ TEST("bitmap: adopt binds loaded words without wiping them") {
     ASSERT_TRUE(map.find_clear_run(1) == 1);
 }
 
+TEST("bitmap: adopt ignores padding bits without modifying the backing words") {
+    WordMask storage[2] = {WordMask{~0UL}, WordMask{~0UL}};
+    Bitmap   map{};
+    map.adopt(storage, 67);
+    ASSERT_EQ(map.set_count(), 67UL);
+    ASSERT_EQ(map.clear_count(), 0UL);
+    ASSERT_EQ(storage[1].raw, ~0UL);
+    map.adopt(storage, 64);
+    ASSERT_EQ(map.set_count(), 64UL);
+    map.adopt(nullptr, 0);
+    ASSERT_EQ(map.set_count(), 0UL);
+}
+
 TEST("bitmap: adopt keeps later counting honest") {
     WordMask storage[2] = {};
     storage[0].raw      = 0x8000000000000001UL;

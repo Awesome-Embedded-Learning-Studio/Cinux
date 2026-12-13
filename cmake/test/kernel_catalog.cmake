@@ -2,7 +2,7 @@
 # the initialization stage and one image for one or two CPU configurations.
 set(CINUX_KTEST_STAGES exceptions irq keyboard mm proc block)
 set(CINUX_KTESTS kernel/selfcheck:exceptions drivers/console:exceptions time/tick:irq
-    drivers/keyboard:keyboard mm/vmm:mm mm/heap:mm mm/aspace:mm mm/cow:mm
+    drivers/keyboard:keyboard mm/vmm:mm mm/heap:mm lib/stdlib:proc mm/aspace:mm mm/cow:mm
     mm/tlb_shootdown:proc mm/vma:mm mm/demand:mm loader/loader:mm proc/uaccess:proc proc/sched:proc
     drivers/block:block drivers/block_error:block fs/ext2:block
     fs/vfs_sync:proc

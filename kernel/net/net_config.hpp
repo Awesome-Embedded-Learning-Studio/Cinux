@@ -20,6 +20,8 @@
 
 #include <stdint.h>
 
+#include <chrono>
+
 #include "kernel/drivers/net/net_config.hpp"
 
 namespace cinux::net {
@@ -432,10 +434,10 @@ inline constexpr unsigned long kEchoMessageBytes = 12;
 inline constexpr unsigned long kMaxIcmpEchoBytes = kMaxDatagramBytes - kMinIpv4HeaderBytes;
 
 /**
- * @brief   Nanoseconds one attempt waits before spending itself.
+ * @brief   How long one ping attempt waits for a reply.
  * @since   0.6.0
  * @ingroup kernel_net
  */
-inline constexpr unsigned long kAnswerWaitNanoseconds = 1200UL * 1000UL * 1000UL;
+inline constexpr std::chrono::milliseconds kAnswerWait{1200};
 
 }  // namespace cinux::net

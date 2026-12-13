@@ -1,22 +1,22 @@
 #include "kernel/proc/futex.hpp"
 
 #include <array>
+#include <atomic>
 #include <utility>
 
 #include "cinux/container/self_list.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/result.hpp"
 #include "cinux/singleton.hpp"
-#include "cinux/spin_mutex.hpp"
 #include "kernel/arch/context.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/mm/vma.hpp"
 #include "kernel/proc/scheduler.hpp"
-#include "kernel/proc/sync.hpp"
+#include "kernel/proc/spinlock.hpp"
 #include "kernel/proc/task.hpp"
 #include "kernel/syscall/syscall.hpp"
-#include "kernel/time/clock.hpp"
 #include "kernel/syscall/uaccess.hpp"
+#include "kernel/time/clock.hpp"
 
 namespace cinux::proc::futex {
 
@@ -32,7 +32,7 @@ public:
     FutexTable() = default;
 
     /// The gate every bucket update walks through.
-    Spinlock gate;
+    Spinlock gate{nullptr, "futex table"};
     /// One wait list per bucket; a task parks holding its exact
     /// address so a bucket mate on a different word is never woken.
     std::array<cinux::base::container::SelfList<Task, &Task::futex_wait_link>, kBucketCount>
@@ -44,29 +44,13 @@ public:
     }
 };
 
-/// The constinit singleton cannot name its lock in a constructor, so
-/// the first caller through here does it; repeating the label is
-/// harmless and every later call is a plain reference fetch.
-FutexTable& shared_table() {
-    const arch::IrqGuard   kIrq;
-    static base::SpinMutex naming;
-    const auto             kGate = naming.guard();
-    static bool            named = false;
-    FutexTable&            table = FutexTable::self();
-    if (!named) {
-        table.gate.set_name("futex table");
-        named = true;
-    }
-    return table;
-}
-
 }  // namespace
 
 base::KernelError ParkOnWord(unsigned long long uaddr, unsigned int expected,
                              unsigned int bitset, unsigned long long deadline_ns) {
     const cinux::arch::IrqGuard kQuiet;
     Task* const                 kSelf = Scheduler::self().current();
-    FutexTable&                 table = shared_table();
+    FutexTable&                 table = FutexTable::self();
     // First touch outside the gate: a page that has never been made
     // present faults here, where demand::FillPage is allowed to sleep.
     unsigned int probe = 0;
@@ -114,11 +98,10 @@ base::KernelError ParkOnWord(unsigned long long uaddr, unsigned int expected,
         }
     }
     Scheduler::self().schedule_blocked();
-    if (__atomic_load_n(&kSelf->timed_park_fired, __ATOMIC_ACQUIRE)) {
+    if (kSelf->timed_park_fired.exchange(false, std::memory_order_acq_rel)) {
         // The deadline fired the wake: the bucket seat is still held
         // unless a late waker cleared it first, so the unseat is this
         // side's own to do, and the answer is the clock's.
-        __atomic_store_n(&kSelf->timed_park_fired, false, __ATOMIC_RELEASE);
         const SpinGuard kUnguard(table.gate);
         table.buckets[FutexTable::bucket_for(uaddr)].remove(*kSelf);
         return base::KernelError::kTimedOut;
@@ -139,7 +122,7 @@ base::KernelError ParkKernelWord(unsigned long long uaddr, unsigned int expected
     if ((uaddr & 3ULL) != 0ULL || kSelf == nullptr) {
         return base::KernelError::kInvalidArgument;
     }
-    FutexTable& table = shared_table();
+    FutexTable& table = FutexTable::self();
     {
         const SpinGuard kGuard(table.gate);
         // Kernel memory: this locked re-read can neither fault nor be
@@ -162,8 +145,7 @@ base::KernelError ParkKernelWord(unsigned long long uaddr, unsigned int expected
         }
     }
     Scheduler::self().schedule_blocked();
-    if (__atomic_load_n(&kSelf->timed_park_fired, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&kSelf->timed_park_fired, false, __ATOMIC_RELEASE);
+    if (kSelf->timed_park_fired.exchange(false, std::memory_order_acq_rel)) {
         const SpinGuard kUnguard(table.gate);
         table.buckets[FutexTable::bucket_for(uaddr)].remove(*kSelf);
         return base::KernelError::kTimedOut;
@@ -173,7 +155,7 @@ base::KernelError ParkKernelWord(unsigned long long uaddr, unsigned int expected
 }
 
 long long WakeUserWord(unsigned long long uaddr, unsigned long long count, unsigned int bitset) {
-    FutexTable&                 table = shared_table();
+    FutexTable&                 table = FutexTable::self();
     const cinux::arch::IrqGuard kQuiet;
     long long                   woken = 0;
     // Detach under the gate, wake after it drops: unblock may retire a

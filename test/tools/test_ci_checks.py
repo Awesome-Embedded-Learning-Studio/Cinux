@@ -348,13 +348,18 @@ class InventoryTests(unittest.TestCase):
 
 
 class LibstdcxxAssertionTests(unittest.TestCase):
-    def test_real_atomic_contract_violation_reaches_the_kernel_panic_bridge(self):
+    def test_library_contract_violations_reach_the_kernel_panic_bridge(self):
         with tempfile.TemporaryDirectory(prefix='cinux-stdlib-test-') as temporary:
             work = pathlib.Path(temporary)
             source = work / 'probe.cpp'
             source.write_text('''#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <functional>
+#include <memory_resource>
+#include <string_view>
+#include <vector>
 #include "kernel/console/console.hpp"
 #include "kernel/debug/panic.hpp"
 namespace cinux::console {
@@ -366,7 +371,19 @@ void PutString(const char* text, bool newline) {
 namespace cinux::debug {
 [[noreturn]] void PanicDump(unsigned long long) { std::exit(73); }
 }
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "terminate") std::terminate();
+    if (argc == 2 && std::string_view(argv[1]) == "abort") std::abort();
+    if (argc == 2 && std::string_view(argv[1]) == "range") return std::vector<int>{}.at(9);
+    if (argc == 2 && std::string_view(argv[1]) == "length") {
+        std::vector<int> words;
+        words.reserve(words.max_size() + 1);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "function") return std::function<int()>{}();
+    if (argc == 2 && std::string_view(argv[1]) == "resource") {
+        std::pmr::vector<int> values(std::pmr::null_memory_resource());
+        values.push_back(1);
+    }
     std::atomic<unsigned int> word{0};
     auto order = std::memory_order_release;
     __asm__ volatile("" : "+r"(order));
@@ -389,7 +406,11 @@ int main() {
                 [compiler, '-std=c++23', '-O0', '-D_GLIBCXX_ASSERTIONS',
                  '-I', str(work / 'generated'), '-I', str(ROOT),
                  '-I', str(ROOT / 'base/include'), str(source),
-                 str(ROOT / 'kernel/lib/assert.cpp'), str(ROOT / 'kernel/boot/print.cpp'),
+                 '-fno-exceptions', '-fno-rtti', str(ROOT / 'kernel/lib/assert.cpp'),
+                 str(ROOT / 'kernel/lib/runtime/termination.cpp'),
+                 str(ROOT / 'kernel/lib/runtime/failure.cpp'),
+                 str(ROOT / 'kernel/lib/runtime/memory_resource.cpp'),
+                 str(ROOT / 'kernel/boot/print.cpp'),
                  str(ROOT / 'base/src/format/entry.cpp'),
                  str(ROOT / 'base/src/format/radix.cpp'), '-o', str(binary)],
                 capture_output=True, text=True)
@@ -398,6 +419,14 @@ int main() {
             self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
             self.assertIn('[panic] libstdc++ assertion:', result.stdout)
             self.assertIn('memory_order_release', result.stdout)
+            for action, message in [('terminate', 'std::terminate'), ('abort', 'abort'),
+                                    ('length', 'vector::reserve'), ('range', 'vector::'),
+                                    ('function', 'empty std::function'),
+                                    ('resource', 'allocation from null_memory_resource')]:
+                with self.subTest(action=action):
+                    result = subprocess.run([str(binary), action], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+                    self.assertIn(f'[panic] {message}', result.stdout)
 
 
 class MatrixTests(unittest.TestCase):

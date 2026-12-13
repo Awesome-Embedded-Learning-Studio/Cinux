@@ -2,12 +2,6 @@
 
 namespace cinux::arch {
 
-namespace {
-
-constexpr unsigned long long kIfBit = 0x200ULL;
-
-}  // namespace
-
 unsigned long long SaveAndDisableIrq() {
     unsigned long long snapshot = 0;  // NOLINT(misc-const-correctness) written by the asm output
     __asm__ volatile("pushfq\n\tpopq %0\n\tcli" : "=r"(snapshot) : : "memory");
@@ -15,7 +9,7 @@ unsigned long long SaveAndDisableIrq() {
 }
 
 void RestoreIrq(unsigned long long snapshot) {
-    if ((snapshot & kIfBit) != 0) {
+    if (IrqWasEnabled(snapshot)) {
         __asm__ volatile("sti" : : : "memory");
     }
 }

@@ -3,13 +3,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <string_view>
 #include <utility>
 
 #include "cinux/literal_types.hpp"
 #include "cinux/math.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/path.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/result.hpp"
@@ -83,9 +84,9 @@ unsigned long long image_load_bias(const unsigned char* program, std::size_t pro
 }
 
 struct EntryStaging {
-    base::Own<char[]>        text;
-    base::Own<const char*[]> arguments;
-    base::Own<const char*[]> environment;
+    std::unique_ptr<char[]>        text;
+    std::unique_ptr<const char*[]> arguments;
+    std::unique_ptr<const char*[]> environment;
     unsigned long            used{};
     unsigned long            capacity{};
 };
@@ -112,8 +113,7 @@ long long count_user_vector(unsigned long address, unsigned long budget, unsigne
 }
 
 long long stage_user_string(unsigned long address, EntryStaging& staged, const char*& landed) {
-    const auto kBudget =
-        base::math::Min(staged.capacity - staged.used, loader::kMaxArgumentStringBytes);
+    const auto kBudget = std::min(staged.capacity - staged.used, loader::kMaxArgumentStringBytes);
     unsigned long done = 0;
     while (done < kBudget) {
         constexpr unsigned long kCopyChunk = 64;
@@ -126,12 +126,13 @@ long long stage_user_string(unsigned long address, EntryStaging& staged, const c
                                    kChunk)) {
             return -kEfault;
         }
-        for (unsigned long index = done; index < done + kChunk; ++index) {
-            if (staged.text[staged.used + index] == '\0') {
-                landed = staged.text.get() + staged.used;
-                staged.used += index + 1;
-                return 0;
-            }
+        const auto* const kFirst = staged.text.get() + staged.used;
+        const auto* const kEnd   = kFirst + done + kChunk;
+        const auto* const kNul   = std::find(kFirst + done, kEnd, '\0');
+        if (kNul != kEnd) {
+            landed = kFirst;
+            staged.used += static_cast<unsigned long>(kNul - kFirst) + 1;
+            return 0;
         }
         done += kChunk;
     }
@@ -172,21 +173,18 @@ long long stage_arguments(const SyscallFrame& frame, const char* path, EntryStag
         return -kE2big;
     }
     staged.capacity = kBudget.value();
-    staged.text.reset(new char[staged.capacity]);
-    staged.arguments.reset(new const char*[base::math::Max(argc, 1UL) + 1]{});
-    staged.environment.reset(new const char*[envc + 1]{});
-    if (!staged.text.holds() || !staged.arguments.holds() || !staged.environment.holds()) {
+    staged.text.reset(new (std::nothrow) char[staged.capacity]);
+    staged.arguments.reset(new (std::nothrow) const char*[std::max(argc, 1UL) + 1]{});
+    staged.environment.reset(new (std::nothrow) const char*[envc + 1]{});
+    if (!staged.text || !staged.arguments || !staged.environment) {
         return -kEnomem;
     }
-    unsigned long path_bytes = 0;
-    while (path[path_bytes] != '\0') {
-        ++path_bytes;
-    }
-    if (path_bytes + 1 > staged.capacity) {
+    const auto kPathBytes = std::string_view(path).size();
+    if (kPathBytes + 1 > staged.capacity) {
         return -kE2big;
     }
-    base::CopyBytes(staged.text.get(), path, path_bytes + 1);
-    staged.used = path_bytes + 1;
+    base::CopyBytes(staged.text.get(), path, kPathBytes + 1);
+    staged.used = kPathBytes + 1;
     result      = stage_user_vector(frame.rsi, argc, staged, staged.arguments.get());
     if (result < 0) {
         return result;
@@ -216,8 +214,8 @@ long long map_entry_stack(const mm::AddressSpace& space, const loader::EntryStac
         }
         auto* const kBytes = base::PtrAt<unsigned char>(mm::DirectMapVirt(kFrame.raw));
         base::SetBytes(kBytes, 0, arch::page::kSize);
-        const auto kFrom  = base::math::Max(page, stack.base);
-        const auto kUntil = base::math::Min(page + arch::page::kSize, kEnd);
+        const auto kFrom  = std::max(page, stack.base);
+        const auto kUntil = std::min(page + arch::page::kSize, kEnd);
         base::CopyBytes(kBytes + kFrom - page, stack.bytes + kFrom - stack.base, kUntil - kFrom);
         if (!space.map_user(page, kFrame.raw, arch::page::UserLeafTerms(true, executable))) {
             mm::Pmm::self().free_page(kFrame);
@@ -246,7 +244,7 @@ long long HandleExecve(const SyscallFrame& frame) {
     }
     fs::FsStat                 probed{};
     unsigned long              program_size = 0;
-    base::Own<unsigned char[]> program;
+    std::unique_ptr<unsigned char[]> program;
     if (kView.value().ops->stat == nullptr ||
         !kView.value().ops->stat(kView.value().self, kNode.value(), probed).ok() ||
         !fs::ReadFilePrefix(kView.value(), 64_KiB, program, program_size).ok()) {
@@ -257,8 +255,8 @@ long long HandleExecve(const SyscallFrame& frame) {
         return -kEacces;
     }
     proc::Task* const              kSelf = CurrentTask();
-    base::Shared<mm::AddressSpace> fresh(new mm::AddressSpace{});
-    base::Shared<mm::VmaStore>     ranges(new mm::VmaStore{});
+    base::Shared<mm::AddressSpace> fresh(new (std::nothrow) mm::AddressSpace{});
+    base::Shared<mm::VmaStore>     ranges(new (std::nothrow) mm::VmaStore{});
     if (!fresh.holds() || !ranges.holds() || !fresh->init()) {
         return -kEnomem;
     }
@@ -301,11 +299,9 @@ long long HandleExecve(const SyscallFrame& frame) {
     }
     mm::VmaRegion stack_range{};
     const auto    kStackLimit = kSelf->limits[proc::kResourceStack][0];
-    const auto    kStackSpan  = base::math::Max(
-        base::math::AlignDown(
-            base::math::Min(static_cast<unsigned long>(kStackLimit), kAvailableStack),
-            arch::page::kSize),
-        base::math::AlignUp(kPictureBytes, arch::page::kSize));
+    const auto    kStackSpan =
+        std::max(base::math::AlignDown(std::min(kStackLimit, kAvailableStack), arch::page::kSize),
+                 base::math::AlignUp(kPictureBytes, arch::page::kSize));
     stack_range.start      = kStackTop - kStackSpan - cinux::arch::page::kSize;
     stack_range.end        = kStackTop;
     stack_range.kind       = mm::VmaKind::kStack;
@@ -315,8 +311,9 @@ long long HandleExecve(const SyscallFrame& frame) {
     if (!ranges->register_range(stack_range).ok()) {
         return -kEnomem;
     }
-    const base::Own<unsigned char[]> kStackBytes(new unsigned char[kPictureBytes]{});
-    if (!kStackBytes.holds()) {
+    const std::unique_ptr<unsigned char[]> kStackBytes(
+        new (std::nothrow) unsigned char[kPictureBytes]{});
+    if (!kStackBytes) {
         return -kEnomem;
     }
     const auto               kEntryRsp = kStackTop - kPictureBytes;

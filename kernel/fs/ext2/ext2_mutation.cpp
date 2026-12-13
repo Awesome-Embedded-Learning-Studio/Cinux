@@ -1,24 +1,27 @@
 #include "kernel/fs/ext2/ext2_mutation.hpp"
 
+#include <memory>
+
 #include "cinux/assert.hpp"
-#include "cinux/memory.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/fs/ext2/ext2.hpp"
 #include "kernel/fs/vfs.hpp"
-#include "kernel/proc/sync.hpp"
+#include "kernel/proc/spinlock.hpp"
+
 namespace cinux::fs::ext2 {
+
 Ext2::Mutation::Mutation(Ext2& volume)
-    : volume_(volume), batch_(volume.cache_), before_(new State) {
+    : volume_(volume),
+      batch_(volume.cache_),
+      before_(std::make_unique<State>(volume.sb_, volume.groups_)) {
     base::safety::Check(volume.mutation_ == nullptr, "nested volume mutation");
-    before_->superblock = volume.sb_;
-    base::CopyBytes(before_->groups, volume.groups_, sizeof(before_->groups));
     volume.mutation_ = this;
 }
 Ext2::Mutation::~Mutation() {
     if (!committed_) {
         volume_.sb_ = before_->superblock;
-        base::CopyBytes(volume_.groups_, before_->groups, sizeof(before_->groups));
+        volume_.groups_ = before_->groups;
     }
     volume_.mutation_ = nullptr;
 }
@@ -35,24 +38,26 @@ bool Ext2::patch_storage(driver::Lba first, unsigned long offset, unsigned long 
     return mutation_ == nullptr ? cache_.patch(first, offset, bytes, source)
                                 : mutation_->patch(first, offset, bytes, source);
 }
-Ext2::InodeHold* Ext2::held_inode(unsigned long ino) {
-    return held_.find_if([ino](const InodeHold& hold) { return hold.ino == ino; });
-}
 bool Ext2::has_hold(unsigned long ino) {
     const arch::IrqGuard kIrq;
     const auto           kGuard = hold_gate_.guard();
-    return held_inode(ino) != nullptr;
+    return held_.contains(ino);
 }
+
 void Ext2::retain_locked(FsNode node) {
+    // Only the writer can insert/erase, so a missing key stays missing
+    // while allocating a node outside the IRQ-masked section.
+    if (const auto kHeld = held_.find(node.ino); kHeld != held_.end()) {
+        const arch::IrqGuard kIrq;
+        const auto           kGuard = hold_gate_.guard();
+        ++kHeld->second;
+        return;
+    }
+    decltype(held_) pending;
+    pending.emplace(node.ino, 1UL);
     const arch::IrqGuard kIrq;
     const auto           kGuard = hold_gate_.guard();
-    auto*                hold   = held_inode(node.ino);
-    if (hold == nullptr) {
-        hold      = new InodeHold;
-        hold->ino = node.ino;
-        held_.push_back(*hold);
-    }
-    ++hold->count;
+    held_.merge(pending);
 }
 void Ext2::retain(FsNode node) {
     const proc::MutexGuard kGate(write_gate_);
@@ -79,33 +84,32 @@ bool Ext2::reap_inode(unsigned long ino) {
 void Ext2::release(FsNode node) {
     const arch::IrqGuard kIrq;
     const auto           kGuard = hold_gate_.guard();
-    auto*                hold   = held_inode(node.ino);
-    base::safety::Check(hold != nullptr && hold->count != 0, "unowned ext2 inode release");
-    --hold->count;
+    const auto           kHeld  = held_.find(node.ino);
+    base::safety::Check(kHeld != held_.end() && kHeld->second != 0, "unowned ext2 inode release");
+    --kHeld->second;
 }
+
 bool Ext2::reap_pending() {
-    auto* hold = held_.head();
-    while (hold != nullptr) {
-        auto* next   = held_.after(*hold);
-        bool  unused = false;
+    // The writer gate prevents resurrection while the disk operation sleeps.
+    // Leave a failed key at zero so the next sync can retry it.
+    for (auto next = held_.begin(); next != held_.end();) {
+        const auto kCurrent = next++;
         {
             const arch::IrqGuard kIrq;
             const auto           kGuard = hold_gate_.guard();
-            unused                      = hold->count == 0;
-        }
-        if (unused) {
-            if (!reap_inode(hold->ino)) {
-                return false;
+            if (kCurrent->second != 0) {
+                continue;
             }
-            {
-                const arch::IrqGuard kIrq;
-                const auto           kGuard = hold_gate_.guard();
-                base::safety::Check(held_.remove(*hold), "ext2 hold disappeared");
-            }
-            delete hold;
         }
-        hold = next;
+        if (!reap_inode(kCurrent->first)) {
+            return false;
+        }
+        decltype(held_)::node_type retired;
+        const arch::IrqGuard       kIrq;
+        const auto                 kGuard = hold_gate_.guard();
+        retired                           = held_.extract(kCurrent);
+        // retired releases the node after both guards leave scope.
     }
     return true;
 }
-}
+}  // namespace cinux::fs::ext2

@@ -1,26 +1,13 @@
 #include "kernel/debug/kallsyms.hpp"
 
+#include <algorithm>
+
 namespace cinux::debug {
 
 namespace {
 
 const KallsymEntry* g_table      = nullptr;
 unsigned long long  g_table_size = 0;
-
-unsigned long long upper_bound(unsigned long long addr) {
-    unsigned long long low  = 0;
-    unsigned long long high = g_table_size;
-    while (low < high) {
-        const unsigned long long kMid   = low + ((high - low) / 2);
-        const bool               kAhead = g_table[kMid].addr <= addr;
-        if (kAhead) {
-            low = kMid + 1;
-        } else {
-            high = kMid;
-        }
-    }
-    return low;
-}
 
 }  // namespace
 
@@ -44,10 +31,11 @@ const char* KallsymsLookup(unsigned long long addr, unsigned long long& symbol_o
     if (!KallsymsTableReady() || addr < g_table[0].addr) {
         return nullptr;
     }
-    const unsigned long long kSlot = upper_bound(addr);
-    const KallsymEntry&      k_hit = g_table[kSlot - 1];
-    symbol_offset                  = addr - k_hit.addr;
-    return k_hit.name;
+    const auto* const kPast =
+        std::ranges::upper_bound(g_table, g_table + g_table_size, addr, {}, &KallsymEntry::addr);
+    const auto& hit = *(kPast - 1);
+    symbol_offset   = addr - hit.addr;
+    return hit.name;
 }
 
 }  // namespace cinux::debug

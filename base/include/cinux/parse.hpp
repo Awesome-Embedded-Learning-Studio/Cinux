@@ -28,8 +28,8 @@ namespace cinux::base {
  *
  * @param[in]     field   The field bytes; leading zeros are fine, a
  *                        space or NUL ends the number.
- * @return        The value, or kInvalidArgument when a non-octal
- *                character sits inside the number.
+ * @return        The value, or kInvalidArgument on overflow or when a
+ *                non-octal character sits inside the number.
  * @note          The classic shape is a tape header's size field:
  *                eleven octal digits plus a NUL, and an all-NUL field
  *                reads as zero.
@@ -43,8 +43,8 @@ namespace cinux::base {
  *
  * @param[in]     field   The field bytes, every one of them a digit;
  *                        an empty field refuses, no terminator counts.
- * @return        The value, or kInvalidArgument when anything but a
- *                decimal digit appears.
+ * @return        The value, or kInvalidArgument on overflow or when
+ *                anything but a decimal digit appears.
  * @note          The whole-field contract is the point: a name being
  *                a number — a pid directory, a pts seat — either parses
  *                completely or is not a number at all. Callers bound

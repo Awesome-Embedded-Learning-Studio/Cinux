@@ -1,5 +1,6 @@
 #include "kernel/syscall/proc/sys_wait.hpp"
 
+#include <atomic>
 #include <cstdint>
 
 #include "cinux/byte_order.hpp"
@@ -43,8 +44,8 @@ long long HandleGetrusage(const SyscallFrame& frame) {
         if (task.tgid != self->tgid || (who == 1 && &task != self)) {
             return;
         }
-        ticks += who == -1 ? task.children_cpu_ticks
-                           : __atomic_load_n(&task.cpu_ticks, __ATOMIC_RELAXED);
+        ticks +=
+            who == -1 ? task.children_cpu_ticks : task.cpu_ticks.load(std::memory_order_relaxed);
     });
     if (frame.rsi == 0) {
         return -kEfault;

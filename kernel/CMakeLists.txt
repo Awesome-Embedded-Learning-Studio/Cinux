@@ -4,7 +4,8 @@
 file(GLOB_RECURSE CINUX_KERNEL_TREE_SOURCES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
     CONFIGURE_DEPENDS "*.cpp" "*.S")
 set(CINUX_KERNEL_PORTABLE_SOURCES ${CINUX_KERNEL_TREE_SOURCES})
-list(FILTER CINUX_KERNEL_PORTABLE_SOURCES EXCLUDE REGEX "^arch/")
+# The runtime is a separate archive: only pull in the pieces an image uses.
+list(FILTER CINUX_KERNEL_PORTABLE_SOURCES EXCLUDE REGEX "^(arch|lib/runtime)/")
 list(REMOVE_ITEM CINUX_KERNEL_PORTABLE_SOURCES kernel.cpp)
 
 # The 16/32-bit boot chain has its own targets and compiler flags.
@@ -28,10 +29,21 @@ set(CINUX_KERNEL_CORE_SOURCES
 set(CINUX_KERNEL_NO_SSE_ISLAND
     boot/print.cpp
     arch/x86_64/platform/clock.cpp
+    arch/x86_64/popcount.cpp
+    arch/x86_64/division.cpp
     time/clock.cpp
     syscall/time/sys_clock.cpp
     arch/x86_64/platform/hpet/hpet.cpp
     lib/mem.cpp
+    lib/runtime/chrono.cpp
+    lib/runtime/lifetime.cpp
+    lib/runtime/termination.cpp
+    lib/runtime/static_init.cpp
+    lib/runtime/failure.cpp
+    lib/runtime/string.cpp
+    lib/runtime/wide.cpp
+    lib/runtime/shared_ptr.cpp
+    lib/runtime/memory_resource.cpp
     arch/x86_64/isr.cpp
     arch/x86_64/exception.cpp
     arch/x86_64/pic.cpp
@@ -53,6 +65,7 @@ set(CINUX_KERNEL_NO_SSE_ISLAND
     proc/task.cpp
     proc/task_runtime.cpp
     proc/scheduler.cpp
+    proc/sched_class.cpp
     proc/sync.cpp
     proc/lockdep.cpp
     proc/fpu_gate.cpp
@@ -103,6 +116,9 @@ endfunction()
 
 cinux_kernel_font(elf64-x86-64 i386:x86-64)
 
+cinux_add_kernel_runtime()
+cinux_kernel_compile_settings(cinux_runtime)
+
 # Core flags and sources are identical for production and every ktest. Only the
 # entry, framework and selected cases see ENTRY_SYMBOL and KTEST_STAGE_*.
 add_library(cinux_kernel_core OBJECT ${CINUX_KERNEL_CORE_SOURCES})
@@ -131,7 +147,7 @@ function(add_cinux_image_targets name bin_stem stage)
         add_executable(${target} ${extra_args}
             $<TARGET_OBJECTS:cinux_kernel_core>
             $<TARGET_OBJECTS:${name}_entry>)
-        target_link_libraries(${target} PRIVATE cinux_font)
+        target_link_libraries(${target} PRIVATE cinux_font cinux_runtime)
         cinux_kernel_link_settings(${target})
     endforeach()
     cinux_kernel_compile_settings(${name})
@@ -166,3 +182,9 @@ foreach(ktest IN LISTS CINUX_KTEST_NAMES)
         ${CMAKE_SOURCE_DIR}/test/framework/framework_kernel.cpp
         ${CMAKE_SOURCE_DIR}/test/kernel/${ktest_module}/test_${ktest}.cpp)
 endforeach()
+
+target_sources(cinux_ktest_stdlib_entry PRIVATE
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/file_cases.cpp
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/stdlib_cases.cpp
+    ${CMAKE_SOURCE_DIR}/test/kernel/lib/thread_cases.cpp)
+target_sources(cinux_ktest_smp_entry PRIVATE ${CMAKE_SOURCE_DIR}/test/kernel/lib/thread_cases.cpp)

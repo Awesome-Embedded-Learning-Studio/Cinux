@@ -22,136 +22,71 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace cinux::base {
 
 /**
- * @brief         The sole owner of one heap object.
- * @tparam        Stuff   The owned type.
- * @note          Move-only; destruction deletes. Default construction
- *                holds nothing, and a moved-from Own holds nothing.
+ * @brief         The sole owner of one heap object or array.
+ * @tparam        Stuff   The owned type, T for one object or T[] for an array.
+ * @note          Move-only. A default-constructed or moved-from Own holds
+ *                nothing. std::unique_ptr selects delete or delete[] for Stuff.
  * @since         0.1.0
  * @ingroup       base_memory
  */
 template <typename Stuff>
 class Own {
+    using Element = std::unique_ptr<Stuff>::element_type;
+
 public:
     /// Holds nothing.
     Own() = default;
 
-    /// Takes hold of one live object.
-    explicit Own(Stuff* held) : held_(held) {}
-
-    /// Copies are refused: exactly one owner.
-    Own(const Own&)            = delete;
-    Own& operator=(const Own&) = delete;
-
-    /// Moves carry the hold; the source lets go.
-    Own(Own&& other) noexcept : held_(other.held_) { other.held_ = nullptr; }
-
-    Own& operator=(Own&& other) noexcept {
-        if (this != &other) {
-            delete held_;
-            held_       = other.held_;
-            other.held_ = nullptr;
-        }
-        return *this;
-    }
-
-    /// Deletes whatever is held.
-    ~Own() { delete held_; }
+    /// Takes hold of one live object or array.
+    explicit Own(Element* held) : held_(held) {}
 
     /// Whether anything is held.
     [[nodiscard]] bool holds() const { return held_ != nullptr; }
 
-    /// The borrowed object; null when holding nothing.
-    [[nodiscard]] Stuff* get() const { return held_; }
+    /// Borrows the object or array, or returns null when holding nothing.
+    [[nodiscard]] Element* get() const { return held_.get(); }
 
     /// Hands the hold away permanently.
-    [[nodiscard]] Stuff* release() {
-        Stuff* const kOut = held_;
-        held_             = nullptr;
-        return kOut;
-    }
+    [[nodiscard]] Element* release() { return held_.release(); }
 
     /// Deletes the current hold and takes a new one.
-    void reset(Stuff* fresh = nullptr) {
-        delete held_;
-        held_ = fresh;
+    void reset(Element* fresh = nullptr) { held_.reset(fresh); }
+
+    /// Reaches the owned object.
+    Element& operator*() const
+        requires(!std::is_unbounded_array_v<Stuff>)
+    {
+        return *held_;
     }
 
     /// Reaches the owned object.
-    Stuff& operator*() const { return *held_; }
-
-    /// Reaches the owned object.
-    Stuff* operator->() const { return held_; }
-
-private:
-    Stuff* held_ = nullptr;
-};
-
-/**
- * @brief         The sole owner of one heap array.
- * @tparam        Stuff   The element type.
- * @note          Same discipline as the single-object Own, deleting
- *                with [] and indexing like the array it owns.
- * @since         0.1.0
- * @ingroup       base_memory
- */
-template <typename Stuff>
-class Own<Stuff[]> {
-public:
-    /// Holds nothing.
-    Own() = default;
-
-    /// Takes hold of one live array.
-    explicit Own(Stuff* held) : held_(held) {}
-
-    /// Copies are refused: exactly one owner.
-    Own(const Own&)            = delete;
-    Own& operator=(const Own&) = delete;
-
-    /// Moves carry the hold; the source lets go.
-    Own(Own&& other) noexcept : held_(other.held_) { other.held_ = nullptr; }
-
-    Own& operator=(Own&& other) noexcept {
-        if (this != &other) {
-            delete[] held_;
-            held_       = other.held_;
-            other.held_ = nullptr;
-        }
-        return *this;
-    }
-
-    /// Deletes whatever is held.
-    ~Own() { delete[] held_; }
-
-    /// Whether anything is held.
-    [[nodiscard]] bool holds() const { return held_ != nullptr; }
-
-    /// The borrowed array; null when holding nothing.
-    [[nodiscard]] Stuff* get() const { return held_; }
-
-    /// Hands the hold away permanently.
-    [[nodiscard]] Stuff* release() {
-        Stuff* const kOut = held_;
-        held_             = nullptr;
-        return kOut;
-    }
-
-    /// Deletes the current hold and takes a new one.
-    void reset(Stuff* fresh = nullptr) {
-        delete[] held_;
-        held_ = fresh;
+    Element* operator->() const
+        requires(!std::is_unbounded_array_v<Stuff>)
+    {
+        return get();
     }
 
     /// Indexes the owned array.
-    Stuff& operator[](std::size_t index) const { return held_[index]; }
+    Element& operator[](std::size_t index) const
+        requires std::is_unbounded_array_v<Stuff>
+    {
+        return held_[index];
+    }
 
 private:
-    Stuff* held_ = nullptr;
+    std::unique_ptr<Stuff> held_;
 };
+
+/// A raw pointer deduces a single object. Spell Own<T[]> for arrays.
+template <typename Stuff>
+explicit Own(Stuff*) -> Own<Stuff>;
 
 /**
  * @brief         Makes one object and hands back its sole owner.
@@ -171,7 +106,7 @@ template <typename Stuff, typename... Args>
 }
 
 /**
- * @brief         Makes one default-initialized array and hands back its owner.
+ * @brief         Makes one value-initialized array and hands back its owner.
  * @tparam        Stuff   The element type.
  * @param[in]     count   Element count.
  * @return        An Own holding the new array; exhaustion behaves

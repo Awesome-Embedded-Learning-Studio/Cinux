@@ -1,5 +1,6 @@
 #include "kernel/syscall/fs/path/sys_access.hpp"
 
+#include <atomic>
 #include <cstdint>
 
 #include "cinux/result.hpp"
@@ -14,8 +15,8 @@
 namespace cinux::syscall {
 
 long long HandleUmask(const SyscallFrame& frame) {
-    return __atomic_exchange_n(&CurrentTask()->fs_ctx->umask,
-                               static_cast<unsigned>(frame.rdi) & 0777U, __ATOMIC_RELAXED);
+    return CurrentTask()->fs_ctx->umask.exchange(static_cast<unsigned>(frame.rdi) & 0777U,
+                                                 std::memory_order_relaxed);
 }
 
 long long HandleAccess(const SyscallFrame& frame) {

@@ -15,4 +15,4 @@
 
 #pragma once
 
-#include "cinux/port/instructions.hpp"
+#include "cinux/port/instructions.hpp"  // IWYU pragma: export

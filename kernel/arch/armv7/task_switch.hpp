@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "kernel/arch/armv7/context.hpp"
 #include "kernel/arch/armv7/kernel_stack.hpp"
 
@@ -38,7 +40,7 @@ inline void LoadTaskAddressRegs(unsigned long /*fs_base*/, unsigned long /*gs_ba
 /// reclaim never waits for a core that will not come.
 inline void SwitchTaskContext(CpuContext& from, const CpuContext& to, int* on_cpu) {
     if (on_cpu != nullptr) {
-        *on_cpu = -1;
+        std::atomic_ref(*on_cpu).store(-1, std::memory_order_release);
     }
     ContextSwitch(&from, &to);
 }

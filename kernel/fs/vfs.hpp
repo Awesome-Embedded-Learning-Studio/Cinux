@@ -25,11 +25,11 @@
 #pragma once
 #include <concepts>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 #include "cinux/container/slot_table.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/irq_guard.hpp"
@@ -533,8 +533,9 @@ struct FsView {
  * @since         0.4.0
  * @ingroup kernel_fs
  */
-[[nodiscard]] base::Result<void> ReadWholeFile(const FsView& view, base::Own<unsigned char[]>& out,
-                                               unsigned long& out_bytes);
+[[nodiscard]] base::Result<void> ReadWholeFile(const FsView&                     view,
+                                               std::unique_ptr<unsigned char[]>& out,
+                                               unsigned long&                    out_bytes);
 
 /**
  * @brief         Reads one file's leading bytes, capped by the caller.
@@ -555,8 +556,8 @@ struct FsView {
  * @ingroup       kernel_fs
  */
 [[nodiscard]] base::Result<void> ReadFilePrefix(const FsView& view, unsigned long limit,
-                                                base::Own<unsigned char[]>& out,
-                                                unsigned long&              out_bytes);
+                                                std::unique_ptr<unsigned char[]>& out,
+                                                unsigned long&                    out_bytes);
 
 /**
  * @brief   The mount table: path prefixes to backends, nothing more.

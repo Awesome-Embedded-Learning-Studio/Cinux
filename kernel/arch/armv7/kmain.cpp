@@ -34,6 +34,7 @@
 #include "kernel/drivers/usb/usb_keyboard.hpp"
 #include "kernel/drivers/usdhc/usdhc.hpp"
 #include "kernel/init/init_thread.hpp"
+#include "kernel/lib/runtime/lifetime.hpp"
 #include "kernel/mm/heap_runtime.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/pmm.hpp"
@@ -171,15 +172,22 @@ extern "C" [[noreturn]] void kmain() {
                 cinux::print::Println("[armv7] console up, %u pages managed",
                                       cinux::mm::Pmm::self().managed_page_count());
 #if defined(CINUX_ARM_SELFTEST)
+                cinux::print::Println(cinux::armv7::RunStaticInitSelfCheck()
+                                          ? "[armv7] selfcheck static init ok"
+                                          : "[armv7] selfcheck static init FAILED");
                 cinux::print::Println(cinux::armv7::RunHeapSelfCheck()
                                           ? "[armv7] selfcheck heap ok"
                                           : "[armv7] selfcheck heap FAILED");
 #endif
                 if (cinux::mm::BringUpHeap()) {
+                    cinux::runtime::RunConstructors();
 #if defined(CINUX_ARM_SELFTEST)
                     auto* const probe = new unsigned long(0x114514UL);
                     cinux::print::Println("[armv7] paged heap live, probe %X", *probe);
                     delete probe;
+                    cinux::print::Println(cinux::armv7::RunStdlibSelfCheck()
+                                              ? "[armv7] selfcheck standard library ok"
+                                              : "[armv7] selfcheck standard library FAILED");
                     cinux::print::Println(cinux::armv7::RunMapSelfCheck()
                                               ? "[armv7] mapped page ok"
                                               : "[armv7] mapped page FAILED");

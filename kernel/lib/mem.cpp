@@ -1,5 +1,4 @@
 #include "cinux/memory.hpp"
-#include "kernel/arch/halt.hpp"
 
 // NOLINTBEGIN(readability-identifier-naming,misc-include-cleaner,readability-identifier-length)
 // libc-spelled symbols the compiler may call
@@ -50,14 +49,5 @@ int memcmp(const void* left, const void* right, unsigned long bytes) {
 }
 
 }  // extern "C"
-
-namespace std {
-// The -fno-exceptions landing for any throw the headers spell. A freestanding
-// world provides the runtime symbols the headers call; this is that provision.
-// NOLINTNEXTLINE(misc-use-internal-linkage,bugprone-std-namespace-modification)
-[[noreturn]] void terminate() {
-    cinux::arch::Halt();
-}
-}  // namespace std
 
 // NOLINTEND(readability-identifier-naming,misc-include-cleaner,readability-identifier-length)

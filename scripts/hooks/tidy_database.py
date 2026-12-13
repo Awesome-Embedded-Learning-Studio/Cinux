@@ -12,9 +12,12 @@ for entry in entries:
     # GCC permits floating-point declarations with this code-generation restriction;
     # Clang rejects even libstdc++ declarations. Preserve the no-SIMD AST target
     # while leaving the actual GCC build flags untouched.
-    if "-mgeneral-regs-only" in words:
-        words = [word for word in words if word != "-mgeneral-regs-only"]
-        words.extend(("-mno-sse", "-mno-sse2", "-mno-mmx"))
+    # GCC's loop-to-libcall pass is not a Clang AST option.
+    if "-mgeneral-regs-only" in words or "-fno-tree-loop-distribute-patterns" in words:
+        words = [word for word in words if word != "-fno-tree-loop-distribute-patterns"]
+        if "-mgeneral-regs-only" in words:
+            words.remove("-mgeneral-regs-only")
+            words.extend(("-mno-sse", "-mno-sse2", "-mno-mmx"))
         entry = dict(entry)
         entry.pop("command", None)
         entry["arguments"] = words

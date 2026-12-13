@@ -1,5 +1,7 @@
 #include "kernel/fs/fs_context.hpp"
 
+#include <atomic>
+
 #include "cinux/memory.hpp"
 
 namespace cinux::fs {
@@ -11,7 +13,7 @@ cinux::base::Shared<FsContext> CloneFsContext(const FsContext& source) {
     }
     cinux::base::CopyBytes(copy->cwd, source.cwd, kFsPathMax);
     cinux::base::CopyBytes(copy->root, source.root, kFsPathMax);
-    copy->umask = __atomic_load_n(&source.umask, __ATOMIC_RELAXED);
+    copy->umask.store(source.umask.load(std::memory_order_relaxed), std::memory_order_relaxed);
     return copy;
 }
 

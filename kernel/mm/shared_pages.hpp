@@ -11,9 +11,9 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <utility>
 
-#include "cinux/own.hpp"
 #include "cinux/ref_count.hpp"
 #include "cinux/shared.hpp"
 
@@ -21,7 +21,7 @@ namespace cinux::mm {
 
 /** @brief Shared page ownership with an injected frame retirement operation. */
 struct SharedPages : base::RefCount<> {
-    base::Own<unsigned long[]> frames;       ///< Physical frame addresses.
+    std::unique_ptr<unsigned long[]> frames;       ///< Physical frame addresses.
     unsigned long              count{};      ///< Initialized frames in the array.
     void (*retire)(unsigned long){};         ///< Releases one owned frame.
     std::atomic<unsigned long> attachments;  ///< Address spaces attached.

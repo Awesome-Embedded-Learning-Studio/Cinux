@@ -210,6 +210,40 @@ TEST("file table: backend release may reenter the table after close") {
     ASSERT_EQ(table.shared(0).value()->node.ino, 19UL);
 }
 
+TEST("file table: close_all publishes an empty table before a backend reopens a file") {
+    cinux::fs::FsOps ops{};
+    ops.retain  = [](void*, cinux::fs::FsNode) {};
+    ops.release = [](void* backend, cinux::fs::FsNode) {
+        auto& owner = *static_cast<cinux::fs::FileTable*>(backend);
+        ASSERT_EQ(owner.capacity(), 0UL);
+        ASSERT_EQ(owner.alloc(nullptr, nullptr, sample_node(19)).value(), 0UL);
+    };
+    cinux::fs::FileTable table;
+    ASSERT_TRUE(table.alloc(&ops, &table, sample_node(1)).ok());
+    ASSERT_TRUE(table.duplicate_at(0, 8000).ok());
+    table.close_all();
+    ASSERT_EQ(table.get(0).value()->node.ino, 19UL);
+    ASSERT_FALSE(table.get(8000).ok());
+}
+
+TEST("file table: exec detaches all armed slots before a backend reenters the table") {
+    constexpr auto   kLast = cinux::fs::kFileTableMax - 1;
+    cinux::fs::FsOps ops{};
+    ops.retain  = [](void*, cinux::fs::FsNode) {};
+    ops.release = [](void* backend, cinux::fs::FsNode) {
+        auto& owner = *static_cast<cinux::fs::FileTable*>(backend);
+        ASSERT_FALSE(owner.get(kLast).ok());
+        ASSERT_EQ(owner.alloc(nullptr, nullptr, sample_node(19)).value(), 0UL);
+    };
+    cinux::fs::FileTable table;
+    ASSERT_TRUE(table.alloc(&ops, &table, sample_node(1), {.cloexec = true}).ok());
+    ASSERT_TRUE(table.alloc(nullptr, nullptr, sample_node(2), {.cloexec = true}).ok());
+    ASSERT_EQ(table.adopt_from(table.shared(1).value(), kLast, true).value(), kLast);
+    table.close_on_exec();
+    ASSERT_EQ(table.get(0).value()->node.ino, 19UL);
+    ASSERT_FALSE(table.get(1).ok());
+}
+
 TEST("file table: fork snapshots live opens and descriptor flags together") {
     cinux::fs::FileTable parent;
     ASSERT_TRUE(parent.alloc(nullptr, nullptr, sample_node(3)).ok());
@@ -285,6 +319,34 @@ TEST("file table: dynamic growth and lowered limits preserve existing high descr
     ASSERT_EQ(table.alloc(nullptr, nullptr, sample_node(1), {.limit = 64}).value(), 37UL);
 }
 
+TEST("file table: invalid sparse destinations do not extend the descriptor span") {
+    cinux::fs::FileTable table;
+    ASSERT_TRUE(table.alloc(nullptr, nullptr, sample_node(1)).ok());
+    const auto kSpan = table.capacity();
+    const auto kHeld = table.shared(0);
+    ASSERT_EQ(table.adopt_at(kHeld.value(), ~0UL).error(),
+              cinux::base::KernelError::kInvalidArgument);
+    ASSERT_EQ(table.adopt_from(kHeld.value(), cinux::fs::kFileTableMax, true, ~0UL).error(),
+              cinux::base::KernelError::kTooManyOpenFiles);
+    ASSERT_EQ(table.duplicate_at(0, cinux::fs::kFileTableMax - 1, kSpan).error(),
+              cinux::base::KernelError::kInvalidArgument);
+    ASSERT_EQ(table.capacity(), kSpan);
+}
+
+TEST("file table: sparse growth to the ceiling preserves handles, flags and low holes") {
+    constexpr auto       kLast = cinux::fs::kFileTableMax - 1;
+    cinux::fs::FileTable table;
+    ASSERT_TRUE(table.alloc(nullptr, nullptr, sample_node(1), {.cloexec = true}).ok());
+    const auto kHeld = table.shared(0);
+    ASSERT_TRUE(table.duplicate_at(0, kLast * 3 / 4).ok());
+    ASSERT_EQ(table.adopt_from(kHeld.value(), kLast).value(), kLast);
+    ASSERT_EQ(table.capacity(), cinux::fs::kFileTableMax);
+    ASSERT_EQ(table.get(0).value().get(), kHeld.value().get());
+    ASSERT_EQ(table.get(kLast).value().get(), kHeld.value().get());
+    ASSERT_TRUE(table.cloexec(0));
+    ASSERT_EQ(table.alloc(nullptr, nullptr, sample_node(2)).value(), 1UL);
+}
+
 TEST("file table: sparse high descriptors survive clone and close-on-exec independently") {
     cinux::fs::FileTable parent;
     ASSERT_TRUE(parent.alloc(nullptr, nullptr, sample_node(7)).ok());
@@ -293,8 +355,9 @@ TEST("file table: sparse high descriptors survive clone and close-on-exec indepe
     const auto kChild = parent.clone();
     ASSERT_TRUE(kChild.holds());
     kChild->close_on_exec();
-    ASSERT_TRUE(!kChild->get(8000).ok());
-    ASSERT_TRUE(parent.get(8000).ok());
+    ASSERT_FALSE(kChild->get(8000).ok());
+    ASSERT_FALSE(kChild->cloexec(8000));
+    ASSERT_TRUE(parent.get(8000).ok() && parent.cloexec(8000));
     ASSERT_TRUE(kChild->get(0).ok());
 }
 

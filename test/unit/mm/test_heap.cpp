@@ -24,6 +24,33 @@ TEST("heap: init claims the span as one free block") {
     ASSERT_TRUE(!heap.init(pool_base() + 8, 16_KiB));
 }
 
+TEST("heap: invalid spans leave the heap unchanged") {
+    cinux::mm::Heap heap;
+    ASSERT_FALSE(heap.grow(pool_base() + 16_KiB));
+    ASSERT_TRUE(heap.init(pool_base(), 16_KiB));
+    const auto kTop  = heap.top();
+    const auto kFree = heap.free_bytes();
+    ASSERT_FALSE(heap.init(0, 16_KiB));
+    ASSERT_FALSE(heap.init(pool_base(), 16_KiB - 1));
+    ASSERT_FALSE(heap.init(pool_base(), ~0UL - pool_base() + 1));
+    ASSERT_EQ(heap.top(), kTop);
+    ASSERT_EQ(heap.free_bytes(), kFree);
+}
+
+TEST("heap: alignment overflow cannot turn a huge request into a small block") {
+    cinux::mm::Heap heap;
+    ASSERT_TRUE(heap.init(pool_base(), 16_KiB));
+    const auto kFree = heap.free_bytes();
+    ASSERT_NULL(heap.allocate(~0UL));
+    ASSERT_NULL(heap.allocate(~0UL - 7));
+    ASSERT_EQ(heap.free_bytes(), kFree);
+    void* const kBlock = heap.allocate(kFree);
+    ASSERT_NOT_NULL(kBlock);
+    ASSERT_NULL(heap.allocate(0));
+    ASSERT_TRUE(heap.free(kBlock));
+    ASSERT_EQ(heap.free_bytes(), kFree);
+}
+
 TEST("heap: allocate returns aligned payloads and spends free bytes") {
     cinux::mm::Heap heap;
     ASSERT_TRUE(heap.init(pool_base(), 16_KiB));

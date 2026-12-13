@@ -21,8 +21,14 @@ namespace cinux::armv7 {
 /// Allocates, touches, frees, and refuses an impossible order.
 [[nodiscard]] bool RunPmmSelfCheck();
 
+/// Validate the ARM EABI local-static guard and its retry path.
+[[nodiscard]] bool RunStaticInitSelfCheck();
+
 /// Exercises the heap allocator over a static arena.
 [[nodiscard]] bool RunHeapSelfCheck();
+
+/// Run the same standard library checks as x86 after the paged heap is live.
+[[nodiscard]] bool RunStdlibSelfCheck();
 
 /// Maps one fresh page through the shared walk and writes through it.
 [[nodiscard]] bool RunMapSelfCheck();

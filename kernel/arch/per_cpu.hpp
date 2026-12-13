@@ -17,4 +17,4 @@
 
 #pragma once
 
-#include "cinux/port/per_cpu.hpp"
+#include "cinux/port/per_cpu.hpp"  // IWYU pragma: export

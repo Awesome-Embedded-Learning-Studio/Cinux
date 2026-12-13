@@ -19,10 +19,12 @@
 
 #pragma once
 
-#include "cinux/bit_ops/bitmap.hpp"
-#include "cinux/own.hpp"
+#include <memory>
+#include <vector>
+
 #include "cinux/ref_count.hpp"
 #include "cinux/result.hpp"
+#include "cinux/scoped_guard.hpp"
 #include "cinux/shared.hpp"
 #include "cinux/spin_mutex.hpp"
 #include "kernel/fs/open_file.hpp"
@@ -258,9 +260,8 @@ private:
     [[nodiscard]] Chunk*                      ensure_chunk_locked(unsigned long descriptor);
     [[nodiscard]] base::Result<unsigned long> vacant_locked(unsigned long floor,
                                                             unsigned long limit) const;
-    base::Own<Chunk*[]>                       chunks_;
-    unsigned long                             chunk_count_ = 0;
-    unsigned long                             next_fd_     = 0;
+    std::vector<std::unique_ptr<Chunk>>       chunks_;
+    unsigned long                             next_fd_ = 0;
 };
 
 }  // namespace cinux::fs

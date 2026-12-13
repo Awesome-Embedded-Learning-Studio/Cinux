@@ -15,4 +15,4 @@
 
 #pragma once
 
-#include "cinux/port/kernel_stack.hpp"
+#include "cinux/port/kernel_stack.hpp"  // IWYU pragma: export

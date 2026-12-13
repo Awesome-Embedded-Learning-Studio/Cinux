@@ -16,10 +16,10 @@ struct MiniTask {
     unsigned long           steps;
 };
 
-MiniTask g_tasks[2];
+constinit MiniTask g_tasks[2]{};
 alignas(8) unsigned char g_stacks[2][4096];
 unsigned long g_current = kMainSlot;
-cinux::arch::CpuContext g_caller;
+constinit cinux::arch::CpuContext g_caller{};
 
 void yield_to_other() {
     const unsigned long from = g_current;

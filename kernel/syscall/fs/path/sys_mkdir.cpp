@@ -1,8 +1,10 @@
 #include "kernel/syscall/fs/path/sys_mkdir.hpp"
 
+#include <atomic>
+
 #include "cinux/result.hpp"
-#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/fs_config.hpp"
+#include "kernel/fs/kernel_vfs.hpp"
 #include "kernel/fs/vfs.hpp"
 #include "kernel/syscall/syscall.hpp"
 #include "kernel/syscall/syscall_internal.hpp"
@@ -21,7 +23,7 @@ long long HandleMkdir(const SyscallFrame& frame) {
     const base::Result<fs::FsNode> kMade = kView.value().ops->create_directory(
         kView.value().self, kView.value().rest,
         static_cast<unsigned>(frame.rsi) & 07777U &
-            ~__atomic_load_n(&CurrentTask()->fs_ctx->umask, __ATOMIC_RELAXED));
+            ~CurrentTask()->fs_ctx->umask.load(std::memory_order_relaxed));
     return kMade.ok() ? 0 : -ErrnoFrom(kMade.error());
 }
 

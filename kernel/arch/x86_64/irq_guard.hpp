@@ -37,6 +37,11 @@ namespace cinux::arch {
  */
 unsigned long long SaveAndDisableIrq();
 
+/// Whether the saved RFLAGS had maskable interrupts enabled.
+[[nodiscard]] constexpr bool IrqWasEnabled(unsigned long long snapshot) {
+    return (snapshot & (1ULL << 9U)) != 0;
+}
+
 /**
  * @brief         Put the interrupt state back as the snapshot found it.
  * @param[in]     snapshot   What SaveAndDisableIrq handed out.
@@ -104,7 +109,7 @@ void EnableIrqAndHalt();
  * @ingroup       kernel_arch
  */
 inline unsigned long long SaveAndEnableIrq() {
-    unsigned long long flags = 0;
+    unsigned long long flags = 0;  // NOLINT(misc-const-correctness) written by the asm output
     asm volatile("pushfq; popq %0" : "=r"(flags) :: "memory");
     asm volatile("sti" ::: "memory");
     return flags;

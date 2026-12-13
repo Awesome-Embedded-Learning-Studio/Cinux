@@ -12,6 +12,8 @@
 
 #include "kernel/fs/file_world.hpp"
 
+#include <optional>
+
 #include "cinux/assert.hpp"
 #include "kernel/arch/console_world.hpp"
 #include "kernel/fs/block_volume.hpp"
@@ -29,8 +31,11 @@ void FileWorld::init(driver::BlockPort& root_port, unsigned long long (*wall_clo
     if (seated_) {
         return;
     }
-    root_ = MountBlockVolume(vfs_, "/", root_port, wall_clock);
-    base::safety::Check(root_.mounted, "ext2 root mount failed");
+    // Only the empty owner is initialized under a static guard. Constructing
+    // the cache can grow the heap and mounting sleeps on the block queue.
+    static constinit std::optional<BlockVolume> root;
+    auto&                                       volume = root.emplace(root_port, wall_clock);
+    base::safety::Check(volume.mount(vfs_, "/"), "ext2 root mount failed");
 
     // The console world -- key taps, input event seats, the disk model
     // rows -- is the port's own word and grows through the arch hook

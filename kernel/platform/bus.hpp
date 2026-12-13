@@ -16,4 +16,4 @@
 
 #pragma once
 
-#include "cinux/platform/bus.hpp"
+#include "cinux/platform/bus.hpp"  // IWYU pragma: export

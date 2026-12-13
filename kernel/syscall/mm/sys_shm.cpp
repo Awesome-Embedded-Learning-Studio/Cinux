@@ -1,7 +1,11 @@
 #include "kernel/syscall/mm/sys_shm.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <new>
+#include <optional>
 #include <utility>
 
 #include "cinux/addr.hpp"
@@ -9,10 +13,8 @@
 #include "cinux/literal_types.hpp"
 #include "cinux/math.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/ptr.hpp"
 #include "cinux/shared.hpp"
-#include "cinux/singleton.hpp"
 #include "kernel/arch/page.hpp"
 #include "kernel/mm/cow.hpp"
 #include "kernel/mm/layout.hpp"
@@ -47,26 +49,24 @@ struct Segment {
     unsigned long                 identity{};
 };
 
-class ShmWorld : public base::Singleton<ShmWorld> {
-    friend class base::Singleton<ShmWorld>;
-
-public:
+// The descriptor table is bounded already. Store the metadata in place;
+// removing a segment drops its reference, not those of attached VMAs.
+struct ShmWorld {
+    using Slots = std::array<std::optional<Segment>, kSegmentLimit>;
     proc::Mutex   gate;
-    Segment*      entries[kSegmentLimit]{};
+    Slots         entries{};
     unsigned long next_identity = 1;
 
-    [[nodiscard]] Segment* find(unsigned long identity) const {
-        for (Segment* segment : entries) {
-            if (segment != nullptr && segment->identity == identity) {
-                return segment;
-            }
-        }
-        return nullptr;
+    Slots::iterator find(unsigned long identity) {
+        return std::ranges::find_if(
+            entries, [identity](const auto& slot) { return slot && slot->identity == identity; });
     }
-
-private:
-    ShmWorld() = default;
 };
+
+ShmWorld& shared_memory() {
+    static constinit ShmWorld world{};
+    return world;
+}
 
 bool permitted(const Segment& segment, const proc::Task& task, bool write) {
     if (task.euid == 0) {
@@ -83,14 +83,14 @@ bool permitted(const Segment& segment, const proc::Task& task, bool write) {
 }
 
 base::Shared<mm::SharedPages> allocate_pages(unsigned long bytes) {
-    base::Shared<mm::SharedPages> pages(new mm::SharedPages{});
+    base::Shared<mm::SharedPages> pages(new (std::nothrow) mm::SharedPages{});
     if (!pages.holds()) {
         return {};
     }
     const auto kCount = base::math::AlignUp(bytes, arch::page::kSize) / arch::page::kSize;
-    pages->frames     = base::Own<unsigned long[]>(new unsigned long[kCount]{});
+    pages->frames.reset(new (std::nothrow) unsigned long[kCount]{});
     pages->retire     = [](unsigned long physical) { mm::cow::ReleaseFrame(physical); };
-    if (!pages->frames.holds()) {
+    if (!pages->frames) {
         return {};
     }
     for (unsigned long index = 0; index < kCount; ++index) {
@@ -111,17 +111,12 @@ base::Shared<mm::SharedPages> allocate_pages(unsigned long bytes) {
 }  // namespace
 
 long long HandleShmget(const SyscallFrame& frame) {
-    auto&      world  = ShmWorld::self();
+    auto&      world  = shared_memory();
     const auto kGuard = world.gate.guard();
     const auto kKey   = static_cast<std::uint32_t>(frame.rdi);
     const auto kFlags = frame.rdx;
-    Segment**  vacant = nullptr;
-    for (Segment*& segment : world.entries) {
-        if (segment == nullptr) {
-            vacant = &segment;
-            continue;
-        }
-        if (kKey == 0 || segment->key != kKey) {
+    for (const auto& segment : world.entries) {
+        if (!segment || kKey == 0 || segment->key != kKey) {
             continue;
         }
         if ((kFlags & (kIpcCreate | kIpcExclusive)) == (kIpcCreate | kIpcExclusive)) {
@@ -141,14 +136,16 @@ long long HandleShmget(const SyscallFrame& frame) {
     if (frame.rsi == 0 || frame.rsi > kSegmentBytesMax) {
         return -kEinval;
     }
-    if (vacant == nullptr) {
+    auto* const kVacant =
+        std::ranges::find_if_not(world.entries, &std::optional<Segment>::has_value);
+    if (kVacant == world.entries.end()) {
         return -kEnomem;
     }
     base::Shared<mm::SharedPages> pages = allocate_pages(frame.rsi);
     if (!pages.holds()) {
         return -kEnomem;
     }
-    auto* const kBorn = new Segment{
+    const auto& born = kVacant->emplace(Segment{
         .pages    = std::move(pages),
         .key      = kKey,
         .uid      = CurrentTask()->euid,
@@ -157,12 +154,8 @@ long long HandleShmget(const SyscallFrame& frame) {
         .creator  = static_cast<std::uint32_t>(CurrentTask()->tgid),
         .bytes    = frame.rsi,
         .identity = world.next_identity++,
-    };
-    if (kBorn == nullptr) {
-        return -kEnomem;
-    }
-    *vacant = kBorn;
-    return static_cast<long long>(kBorn->identity);
+    });
+    return static_cast<long long>(born.identity);
 }
 
 long long HandleShmat(const SyscallFrame& frame) {
@@ -172,16 +165,17 @@ long long HandleShmat(const SyscallFrame& frame) {
         return -kEinval;
     }
     {
-        auto&                world    = ShmWorld::self();
+        auto&                world    = shared_memory();
         const auto           kGuard   = world.gate.guard();
-        const Segment* const kSegment = world.find(frame.rdi);
-        if (kSegment == nullptr) {
+        auto* const          kSlot    = world.find(frame.rdi);
+        if (kSlot == world.entries.end() || !kSlot->has_value()) {
             return -kEinval;
         }
-        if (!permitted(*kSegment, *kSelf, (frame.rdx & kReadOnly) == 0)) {
+        const auto& segment = **kSlot;
+        if (!permitted(segment, *kSelf, (frame.rdx & kReadOnly) == 0)) {
             return -kEperm;
         }
-        pages = kSegment->pages;
+        pages = segment.pages;
     }
     const unsigned long kBytes = pages->count * arch::page::kSize;
     unsigned long       start  = frame.rsi;
@@ -206,7 +200,7 @@ long long HandleShmat(const SyscallFrame& frame) {
     region.readable = true;
     region.writable = (frame.rdx & kReadOnly) == 0;
     region.shared   = base::Shared<mm::SharedAttachment>(
-        new mm::SharedAttachment(std::move(pages), region.start, region.end));
+        new (std::nothrow) mm::SharedAttachment(std::move(pages), region.start, region.end));
     if (!region.shared.holds()) {
         return -kEnomem;
     }
@@ -234,38 +228,33 @@ long long HandleShmdt(const SyscallFrame& frame) {
 }
 
 long long HandleShmctl(const SyscallFrame& frame) {
-    auto&                world    = ShmWorld::self();
+    auto&                world    = shared_memory();
     const auto           kGuard   = world.gate.guard();
-    const Segment* const kSegment = world.find(frame.rdi);
-    if (kSegment == nullptr) {
+    auto* const          kSlot    = world.find(frame.rdi);
+    if (kSlot == world.entries.end() || !kSlot->has_value()) {
         return -kEinval;
     }
+    const auto& segment = **kSlot;
     if (frame.rsi == 0) {
-        if (CurrentTask()->euid != 0 && CurrentTask()->euid != kSegment->uid) {
+        if (CurrentTask()->euid != 0 && CurrentTask()->euid != segment.uid) {
             return -kEperm;
         }
-        for (Segment*& slot : world.entries) {
-            if (slot == kSegment) {
-                slot = nullptr;
-                break;
-            }
-        }
-        delete kSegment;
+        kSlot->reset();
         return 0;
     }
-    if (frame.rsi != 2 || !permitted(*kSegment, *CurrentTask(), false)) {
+    if (frame.rsi != 2 || !permitted(segment, *CurrentTask(), false)) {
         return -kEinval;
     }
     unsigned char record[112]{};
-    base::WriteWord32(record, 0, kSegment->key);
-    base::WriteWord32(record, 4, kSegment->uid);
-    base::WriteWord32(record, 8, kSegment->gid);
-    base::WriteWord32(record, 12, kSegment->uid);
-    base::WriteWord32(record, 16, kSegment->gid);
-    base::WriteWord32(record, 20, kSegment->mode);
-    base::WriteWord64(record, 48, kSegment->bytes);
-    base::WriteWord32(record, 80, kSegment->creator);
-    base::WriteWord64(record, 88, kSegment->pages->attachments.load(std::memory_order_relaxed));
+    base::WriteWord32(record, 0, segment.key);
+    base::WriteWord32(record, 4, segment.uid);
+    base::WriteWord32(record, 8, segment.gid);
+    base::WriteWord32(record, 12, segment.uid);
+    base::WriteWord32(record, 16, segment.gid);
+    base::WriteWord32(record, 20, segment.mode);
+    base::WriteWord64(record, 48, segment.bytes);
+    base::WriteWord32(record, 80, segment.creator);
+    base::WriteWord64(record, 88, segment.pages->attachments.load(std::memory_order_relaxed));
     return uaccess::CopyToUser(frame.rdx, record, sizeof(record)) ? 0 : -kEfault;
 }
 

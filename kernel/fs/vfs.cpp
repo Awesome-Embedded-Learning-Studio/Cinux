@@ -16,17 +16,18 @@
 
 #include "kernel/fs/vfs.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <new>
 #include <string_view>
 #include <utility>
 
-#include "cinux/format.hpp"
-#include "cinux/math.hpp"
-#include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/result.hpp"
 #include "cinux/shared.hpp"
 #include "kernel/arch/irq_guard.hpp"
 #include "kernel/fs/mount_lease.hpp"
+#include "kernel/fs/permissions.hpp"
 #include "kernel/proc/credentials.hpp"
 
 namespace cinux::fs {
@@ -113,25 +114,26 @@ unsigned long Vfs::mounts_text(char* out, unsigned long capacity) const {
         if (capacity <= used + 1) {
             return;
         }
-        const base::format::Arg kArgs[] = {
-            base::format::Str("none"),
-            base::format::Str(slot.prefix),
-            base::format::Str(slot.type_name),
+        // The mount table is IRQ-locked. Concatenate literal fields without
+        // entering a formatter that might acquire a locale or allocate.
+        const std::string_view kFields[]{
+            "none ", {slot.prefix, slot.prefix_len}, " ", slot.type_name, " rw 0 0\n",
         };
-        base::format::FormatToBuf(out + used, capacity - used, "%s %s %s rw 0 0\n",
-                                  base::format::ArgsView::of(kArgs));
-        used += base::StrLength(out + used, capacity - used);
+        for (const auto kField : kFields) {
+            used += kField.copy(out + used, capacity - used - 1);
+        }
+        out[used] = '\0';
     });
     return used;
 }
 
-base::Result<void> ReadWholeFile(const FsView& view, base::Own<unsigned char[]>& out,
+base::Result<void> ReadWholeFile(const FsView& view, std::unique_ptr<unsigned char[]>& out,
                                  unsigned long& out_bytes) {
     return ReadFilePrefix(view, ~0UL, out, out_bytes);
 }
 
 base::Result<void> ReadFilePrefix(const FsView& view, unsigned long limit,
-                                  base::Own<unsigned char[]>& out, unsigned long& out_bytes) {
+                                  std::unique_ptr<unsigned char[]>& out, unsigned long& out_bytes) {
     const base::Result<FsNode> kNode = view.ops->lookup(view.self, view.rest);
     if (!kNode.ok()) {
         return kNode.error();
@@ -141,9 +143,9 @@ base::Result<void> ReadFilePrefix(const FsView& view, unsigned long limit,
     if (!kProbed.ok()) {
         return kProbed.error();
     }
-    const auto                 kBytes = base::math::Min(probe.size, limit);
-    base::Own<unsigned char[]> buffer(new unsigned char[kBytes]);
-    if (!buffer.holds()) {
+    const auto                       kBytes = std::min(probe.size, limit);
+    std::unique_ptr<unsigned char[]> buffer(new (std::nothrow) unsigned char[kBytes]);
+    if (!buffer) {
         return base::KernelError::kOutOfMemory;
     }
     const base::Result<unsigned long> kGot =
@@ -154,7 +156,7 @@ base::Result<void> ReadFilePrefix(const FsView& view, unsigned long limit,
     if (kGot.value() != kBytes) {
         return base::KernelError::kIOError;
     }
-    out       = static_cast<base::Own<unsigned char[]>&&>(buffer);
+    out       = std::move(buffer);
     out_bytes = kBytes;
     return {};
 }

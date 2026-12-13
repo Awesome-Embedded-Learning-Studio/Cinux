@@ -39,8 +39,9 @@
 
 #include <stdint.h>
 
-#include "cinux/container/self_list.hpp"
-#include "cinux/own.hpp"
+#include <memory>
+#include <vector>
+
 #include "kernel/drivers/block/block_config.hpp"
 #include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/proc/sync.hpp"
@@ -62,6 +63,8 @@ class BlockQueue;
  * @ingroup kernel_driver
  */
 class BlockCache {
+    struct Slot;
+
 public:
     /**
      * @brief Private page copies published together after all destination pages are pinned.
@@ -72,7 +75,6 @@ public:
     public:
         /// Bind a new, unpublished batch to its cache.
         explicit Batch(BlockCache& cache) : cache_(cache) {}
-        ~Batch();
         Batch(const Batch&)                        = delete;
         Batch&             operator=(const Batch&) = delete;
         /// Read staged bytes when present, otherwise read the original cache.
@@ -84,17 +86,16 @@ public:
         [[nodiscard]] bool commit();
 
     private:
-        friend class BlockCache;
-        struct Page : base::container::SelfNode<Page> {
-            unsigned long        number = 0;
-            unsigned long        slot   = ~0UL;
-            base::Own<uint8_t[]> bytes;
+        struct Page {
+            unsigned long              number;
+            std::unique_ptr<uint8_t[]> bytes;
+            Slot*                      slot = nullptr;  ///< Only while pinned during commit.
         };
-        Page*                           find(unsigned long number);
-        void                            unpin();
-        BlockCache&                     cache_;
-        base::container::SelfList<Page> pages_;
-        bool                            failed_ = false;
+        Page*             find(unsigned long number);
+        void              unpin();
+        BlockCache&       cache_;
+        std::vector<Page> pages_;
+        bool              failed_ = false;
     };
 
     /**
@@ -187,8 +188,7 @@ public:
 private:
     /**
      * @brief   One cached page of the platter.
-     * @note    The bytes live on the heap so the roster element
-     *          stays small; the destructor owns every allocation.
+     * @note    Each slot owns its page and allocates it on the first fill.
      * @since   0.1.0
      * @ingroup kernel_driver
      */
@@ -196,7 +196,7 @@ private:
         unsigned long page{};                ///< The platter page these bytes hold.
         bool          live       = false;    ///< Whether the bytes are filled.
         bool          dirty      = false;    ///< Whether the platter runs behind these bytes.
-        uint8_t*      bytes      = nullptr;  ///< The page's bytes.
+        std::unique_ptr<uint8_t[]> bytes;                 ///< Allocated on the first fill.
         unsigned long next_hash  = ~0UL;     ///< Next slot in this hash chain.
         bool          pinned     = false;
         bool          referenced = false;  ///< Accessed since the replacement hand passed.
@@ -219,13 +219,12 @@ private:
 
     BlockQueue& queue_;
 
-    unsigned long slot_bytes_ = 0;
-    unsigned long slot_total_ = 0;
-
-    base::Own<Slot[]>          slots_;
-    base::Own<unsigned long[]> buckets_;
-    unsigned long              bucket_count_ = 0;
-    unsigned long              next_         = 0;
+    // The clock and the bucket chains keep a fixed memory budget. Neither
+    // vector grows after construction, so a batch can safely pin a Slot*.
+    static constexpr unsigned long kSlotBytes = kCachePageSectors * kSectorBytes;
+    std::vector<Slot>              slots_;
+    std::vector<unsigned long>     buckets_;
+    unsigned long                  next_ = 0;
 
     proc::Mutex gate_;
 };

@@ -205,6 +205,45 @@ TEST("procfs: the pid walk ends past the last leader") {
     ASSERT_FALSE(stock.read_dir(kRoot.value(), 12, entry).value());
 }
 
+TEST("procfs: uptime truncates to hundredths and keeps leading zeros") {
+    auto source      = kFakeSource;
+    source.uptime_ns = [](void*) { return 12'039'999'999ULL; };
+    cinux::fs::ProcFs proc;
+    proc.set_source(source);
+    const auto kNode = proc.lookup("uptime");
+    ASSERT_TRUE(kNode.ok());
+    char text[32]{};
+    ASSERT_EQ(proc.read(kNode.value(), 0, text, sizeof(text)).value(), 11UL);
+    ASSERT_STREQ(text, "12.03 0.00\n");
+}
+
+TEST("procfs: a truncated device row retries without leaking a NUL or losing the next class") {
+    auto source       = kFakeSource;
+    source.nth_device = [](void*, unsigned long ordinal, cinux::fs::ProcDeviceFacts& facts) {
+        if (ordinal >= 96) {
+            return false;
+        }
+        cinux::base::CopyText(facts.name, "console");
+        cinux::base::CopyText(facts.class_name, cinux::fs::kProcClassCharacter);
+        facts.number = cinux::fs::MakeDeviceId(5, 1);
+        return true;
+    };
+    cinux::fs::ProcFs proc;
+    proc.set_source(source);
+    const auto  kNode    = proc.lookup("devices").value();
+    std::string expected = "character:\n";
+    for (unsigned i = 0; i < 96; ++i) {
+        expected += "  console 5:1\n";
+    }
+    expected += "block:\nnetwork:\n";
+    cinux::fs::FsStat stat{};
+    ASSERT_TRUE(proc.stat(kNode, stat).ok());
+    ASSERT_EQ(stat.size, expected.size());
+    std::string text(stat.size, '?');
+    ASSERT_EQ(proc.read(kNode, 0, text.data(), text.size()).value(), text.size());
+    ASSERT_TRUE(text == expected);
+}
+
 TEST("procfs: devices spells its classes in seating order") {
     cinux::fs::ProcFs stock;
     stocked(stock);

@@ -12,11 +12,12 @@
 
 #include "kernel/drivers/block/block_cache.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <utility>
 
-#include "cinux/math.hpp"
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "kernel/drivers/block/block_config.hpp"
 #include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/drivers/block/block_queue.hpp"
@@ -38,24 +39,12 @@ unsigned long offset_of(Lba sector) {
 }  // namespace
 
 BlockCache::BlockCache(BlockQueue& queue, unsigned long slot_count)
-    : queue_(queue), slot_bytes_(kCachePageSectors * kSectorBytes) {
-    slot_total_ = base::math::Min(slot_count, kBlockCacheMaxBytes / slot_bytes_);
-    if (slot_total_ == 0) {
-        return;
-    }
-    slots_.reset(new Slot[slot_total_]{});
-    bucket_count_ = (slot_total_ * 2) + 1;
-    buckets_.reset(new unsigned long[bucket_count_]);
-    for (unsigned long index = 0; index < bucket_count_; ++index) {
-        buckets_[index] = ~0UL;
-    }
-}
+    : queue_(queue),
+      slots_(std::min(slot_count, kBlockCacheMaxBytes / kSlotBytes)),
+      buckets_(slots_.empty() ? 0 : (slots_.size() * 2) + 1, ~0UL) {}
 
 BlockCache::~BlockCache() {
     gate_.retire();
-    for (unsigned long index = 0; index < slot_total_; ++index) {
-        delete[] slots_[index].bytes;
-    }
 }
 
 bool BlockCache::view(Lba first, const uint8_t** view_out) {
@@ -64,13 +53,13 @@ bool BlockCache::view(Lba first, const uint8_t** view_out) {
     if (kSlot == nullptr) {
         return false;
     }
-    *view_out = kSlot->bytes + offset_of(first);
+    *view_out = kSlot->bytes.get() + offset_of(first);
     return true;
 }
 
 bool BlockCache::read(Lba first, void* sink, unsigned long bytes) {
     const unsigned long kOffset = offset_of(first);
-    if (bytes > slot_bytes_ - kOffset) {
+    if (bytes > kSlotBytes - kOffset) {
         return false;
     }
     const proc::MutexGuard kGate(gate_);
@@ -78,13 +67,13 @@ bool BlockCache::read(Lba first, void* sink, unsigned long bytes) {
     if (kSlot == nullptr) {
         return false;
     }
-    base::CopyBytes(sink, kSlot->bytes + kOffset, bytes);
+    base::CopyBytes(sink, kSlot->bytes.get() + kOffset, bytes);
     return true;
 }
 
 bool BlockCache::patch(Lba first, unsigned long offset, unsigned long bytes, const void* source) {
     const unsigned long kInPage = offset_of(first);
-    if (kInPage + offset + bytes > slot_bytes_) {
+    if (offset > kSlotBytes - kInPage || bytes > kSlotBytes - kInPage - offset) {
         return false;
     }
     const proc::MutexGuard kGate(gate_);
@@ -92,7 +81,7 @@ bool BlockCache::patch(Lba first, unsigned long offset, unsigned long bytes, con
     if (kSlot == nullptr) {
         return false;
     }
-    base::CopyBytes(kSlot->bytes + kInPage + offset, source, bytes);
+    base::CopyBytes(kSlot->bytes.get() + kInPage + offset, source, bytes);
     kSlot->dirty = true;
     return true;
 }
@@ -100,8 +89,7 @@ bool BlockCache::patch(Lba first, unsigned long offset, unsigned long bytes, con
 bool BlockCache::flush() {
     const proc::MutexGuard kGate(gate_);
     bool                   all = true;
-    for (unsigned long index = 0; index < slot_total_; ++index) {
-        Slot& slot = slots_[index];
+    for (auto& slot : slots_) {
         if (slot.live && slot.dirty && !spill(slot)) {
             all = false;
         }
@@ -110,7 +98,7 @@ bool BlockCache::flush() {
 }
 
 unsigned long BlockCache::slot_count() const {
-    return slot_total_;
+    return slots_.size();
 }
 
 unsigned long BlockCache::slot_sectors() const {
@@ -118,7 +106,7 @@ unsigned long BlockCache::slot_sectors() const {
 }
 
 unsigned long BlockCache::find_slot(unsigned long page) const {
-    for (unsigned long index = buckets_[page % bucket_count_]; index != ~0UL;
+    for (unsigned long index = buckets_[page % buckets_.size()]; index != ~0UL;
          index               = slots_[index].next_hash) {
         if (slots_[index].page == page) {
             return index;
@@ -128,9 +116,9 @@ unsigned long BlockCache::find_slot(unsigned long page) const {
 }
 
 unsigned long BlockCache::choose_victim() {
-    for (unsigned long checked = 0; checked < slot_total_ * 2; ++checked) {
+    for (unsigned long checked = 0; checked < slots_.size() * 2; ++checked) {
         const unsigned long kIndex = next_;
-        next_                      = (next_ + 1) % slot_total_;
+        next_                      = (next_ + 1) % slots_.size();
         Slot& candidate            = slots_[kIndex];
         if (candidate.pinned) {
             continue;
@@ -144,7 +132,7 @@ unsigned long BlockCache::choose_victim() {
 }
 
 void BlockCache::remove_index(unsigned long index) {
-    unsigned long* link = &buckets_[slots_[index].page % bucket_count_];
+    unsigned long* link = &buckets_[slots_[index].page % buckets_.size()];
     while (*link != index) {
         link = &slots_[*link].next_hash;
     }
@@ -153,7 +141,7 @@ void BlockCache::remove_index(unsigned long index) {
 }
 
 BlockCache::Slot* BlockCache::claim_slot(unsigned long page) {
-    if (slot_total_ == 0) {
+    if (slots_.empty()) {
         return nullptr;
     }
     const unsigned long kHit = find_slot(page);
@@ -175,17 +163,17 @@ BlockCache::Slot* BlockCache::claim_slot(unsigned long page) {
     victim.live  = false;
     victim.dirty = false;
     if (victim.bytes == nullptr) {
-        victim.bytes = new uint8_t[slot_bytes_]{};
+        victim.bytes = std::make_unique<uint8_t[]>(kSlotBytes);
     }
     const Lba       kPageStart{.value = page * kCachePageSectors};
     const BlockSpan kWhole{.value = kCachePageSectors};
-    if (!queue_.read(kPageStart, kWhole, victim.bytes)) {
+    if (!queue_.read(kPageStart, kWhole, victim.bytes.get())) {
         return nullptr;
     }
     victim.page        = page;
     victim.live        = true;
     victim.referenced  = true;
-    const auto kBucket = page % bucket_count_;
+    const auto kBucket = page % buckets_.size();
     victim.next_hash   = buckets_[kBucket];
     buckets_[kBucket]  = kIndex;
     return &victim;
@@ -194,23 +182,20 @@ BlockCache::Slot* BlockCache::claim_slot(unsigned long page) {
 bool BlockCache::spill(Slot& slot) {
     const Lba       kPageStart{.value = slot.page * kCachePageSectors};
     const BlockSpan kWhole{.value = kCachePageSectors};
-    if (!queue_.write(kPageStart, kWhole, slot.bytes)) {
+    if (!queue_.write(kPageStart, kWhole, slot.bytes.get())) {
         return false;
     }
     slot.dirty = false;
     return true;
 }
 
-BlockCache::Batch::~Batch() {
-    while (const auto* page = pages_.pop_head()) {
-        delete page;
-    }
-}
 BlockCache::Batch::Page* BlockCache::Batch::find(unsigned long number) {
-    return pages_.find_if([number](const Page& page) { return page.number == number; });
+    const auto kFound = std::ranges::find(pages_, number, &Page::number);
+    return kFound == pages_.end() ? nullptr : &*kFound;
 }
+
 bool BlockCache::Batch::read(Lba first, void* sink, unsigned long bytes) {
-    if (failed_ || bytes > cache_.slot_bytes_ - offset_of(first)) {
+    if (failed_ || bytes > kSlotBytes - offset_of(first)) {
         failed_ = true;
         return false;
     }
@@ -228,54 +213,51 @@ bool BlockCache::Batch::read(Lba first, void* sink, unsigned long bytes) {
 bool BlockCache::Batch::patch(Lba first, unsigned long offset, unsigned long bytes,
                               const void* source) {
     const auto kStart = offset_of(first);
-    if (failed_ || offset > cache_.slot_bytes_ - kStart ||
-        bytes > cache_.slot_bytes_ - kStart - offset) {
+    if (failed_ || offset > kSlotBytes - kStart || bytes > kSlotBytes - kStart - offset) {
         failed_ = true;
         return false;
     }
     auto* page = find(page_of(first));
     if (page == nullptr) {
-        base::Own<Page> fresh(new Page);
-        fresh->number = page_of(first);
-        fresh->bytes.reset(new uint8_t[cache_.slot_bytes_]);
-        if (!cache_.read(Lba{.value = fresh->number * kCachePageSectors}, fresh->bytes.get(),
-                         cache_.slot_bytes_)) {
+        const auto kNumber = page_of(first);
+        auto       buffer  = std::make_unique_for_overwrite<uint8_t[]>(kSlotBytes);
+        if (!cache_.read(Lba{.value = kNumber * kCachePageSectors}, buffer.get(), kSlotBytes)) {
             failed_ = true;
             return false;
         }
-        page = fresh.release();
-        pages_.push_back(*page);
+        pages_.push_back({.number = kNumber, .bytes = std::move(buffer)});
+        page = &pages_.back();
     }
     base::CopyBytes(page->bytes.get() + kStart + offset, source, bytes);
     return true;
 }
+
 void BlockCache::Batch::unpin() {
-    for (auto* page = pages_.head(); page != nullptr; page = pages_.after(*page)) {
-        if (page->slot != ~0UL) {
-            cache_.slots_[page->slot].pinned = false;
-            page->slot                       = ~0UL;
+    for (auto& page : pages_) {
+        if (page.slot != nullptr) {
+            page.slot->pinned = false;
+            page.slot         = nullptr;
         }
     }
 }
+
 bool BlockCache::Batch::commit() {
     if (failed_) {
         return false;
     }
     const proc::MutexGuard kGate(cache_.gate_);
-    for (auto* page = pages_.head(); page != nullptr; page = pages_.after(*page)) {
-        auto* slot = cache_.claim_slot(page->number);
-        if (slot == nullptr) {
+    for (auto& page : pages_) {
+        page.slot = cache_.claim_slot(page.number);
+        if (page.slot == nullptr) {
             unpin();
             failed_ = true;
             return false;
         }
-        slot->pinned = true;
-        page->slot   = static_cast<unsigned long>(slot - cache_.slots_.get());
+        page.slot->pinned = true;
     }
-    for (auto* page = pages_.head(); page != nullptr; page = pages_.after(*page)) {
-        auto& slot = cache_.slots_[page->slot];
-        base::CopyBytes(slot.bytes, page->bytes.get(), cache_.slot_bytes_);
-        slot.dirty = true;
+    for (const auto& page : pages_) {
+        base::CopyBytes(page.slot->bytes.get(), page.bytes.get(), kSlotBytes);
+        page.slot->dirty = true;
     }
     unpin();
     return true;

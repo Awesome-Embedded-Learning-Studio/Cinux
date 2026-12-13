@@ -1,5 +1,8 @@
+#include <atomic>
+#include <memory>
+#include <new>
+
 #include "cinux/memory.hpp"
-#include "cinux/own.hpp"
 #include "cinux/text.hpp"
 #include "kernel/arch/context.hpp"
 #include "kernel/arch/halt.hpp"
@@ -7,12 +10,11 @@
 #include "kernel/arch/per_cpu.hpp"
 #include "kernel/arch/per_cpu_config.hpp"
 #include "kernel/arch/space_control.hpp"
-#include "kernel/arch/kernel_stack.hpp"
+#include "kernel/arch/task_switch.hpp"
 #include "kernel/mm/layout.hpp"
 #include "kernel/mm/pmm.hpp"
 #include "kernel/mm/vmm.hpp"
 #include "kernel/proc/proc_config.hpp"
-#include "kernel/arch/task_switch.hpp"
 #include "kernel/proc/scheduler.hpp"
 #include "kernel/proc/task.hpp"
 
@@ -52,18 +54,17 @@ public:
     void switch_tasks(Task& outgoing, Task& incoming) {
         arm_task_entry(incoming);
         swap_address_regs(&outgoing, &incoming);
-        __atomic_store_n(&incoming.on_cpu, static_cast<int>(arch::per_cpu::PerCpu::self().cpu_id),
-                         __ATOMIC_RELEASE);
+        const auto kCpu = arch::per_cpu::PerCpu::self().cpu_id;
+        std::atomic_ref(incoming.on_cpu).store(static_cast<int>(kCpu), std::memory_order_release);
         cinux::arch::SwitchTaskContext(outgoing.ctx, incoming.ctx, &outgoing.on_cpu);
     }
 
     void enter_from_main(Task& incoming) {
         arm_task_entry(incoming);
         swap_address_regs(nullptr, &incoming);
-        __atomic_store_n(&incoming.on_cpu, static_cast<int>(arch::per_cpu::PerCpu::self().cpu_id),
-                         __ATOMIC_RELEASE);
-        cinux::arch::SwitchTaskContext(main_ctx_[arch::per_cpu::PerCpu::self().cpu_id],
-                                       incoming.ctx, nullptr);
+        const auto kCpu = arch::per_cpu::PerCpu::self().cpu_id;
+        std::atomic_ref(incoming.on_cpu).store(static_cast<int>(kCpu), std::memory_order_release);
+        cinux::arch::SwitchTaskContext(main_ctx_[kCpu], incoming.ctx, nullptr);
     }
 
     void return_to_main(Task& outgoing) {
@@ -77,7 +78,7 @@ public:
     }
 
     void reclaim(Task& dead) {
-        while (__atomic_load_n(&dead.on_cpu, __ATOMIC_ACQUIRE) != -1) {
+        while (std::atomic_ref(dead.on_cpu).load(std::memory_order_acquire) != -1) {
             arch::CpuRelax();
         }
         const auto kStackPhys = cinux::mm::DirectMapPhys(dead.stack_base);
@@ -130,12 +131,12 @@ Task* TaskBuilder::build() {
     if (kBase == cinux::base::PhysAddr{}) {
         return nullptr;
     }
-    base::Own<Task> k_task = base::MakeOwn<Task>();
-    if (!k_task.holds()) {
+    std::unique_ptr<Task> task{new (std::nothrow) Task};
+    if (!task || !task->resources_ready()) {
         cinux::mm::Pmm::self().free_pages(kBase, kStackOrder);
         return nullptr;
     }
-    Task* const         kBorn      = k_task.get();
+    Task* const         kBorn      = task.get();
     const unsigned long kStackVirt = cinux::mm::DirectMapVirt(kBase.raw);
     const StartPlan     kPlan{
         .trampoline   = reinterpret_cast<unsigned long long>(&TaskTrampoline),
@@ -155,7 +156,7 @@ Task* TaskBuilder::build() {
     kBorn->priority    = priority_;
     kBorn->sched_class = class_;
     cinux::base::CopyBytes(kBorn->limits, kDefaultResourceLimits, sizeof(kDefaultResourceLimits));
-    return k_task.release();
+    return task.release();
 }
 
 }  // namespace cinux::proc

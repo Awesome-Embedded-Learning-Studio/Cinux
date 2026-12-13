@@ -15,11 +15,9 @@
 
 #pragma once
 
-#include <string_view>
-
 #include "cinux/result.hpp"
 #include "cinux/singleton.hpp"
-#include "kernel/fs/block_volume.hpp"
+#include "kernel/drivers/block/block_device_concept.hpp"
 #include "kernel/fs/devfs/devfs.hpp"
 #include "kernel/fs/procfs/procfs.hpp"
 #include "kernel/fs/vfs.hpp"
@@ -30,11 +28,8 @@ struct FileTable;
 
 /**
  * @brief   The one mount table and its disk-backed root, kernel-wide.
- * @note    Constant-initialized shell after Pmm and Tick: the mount
- *          table rides inside, while the queue and the volume —
- *          objects that own state and therefore want the heap — are
- *          planted by init() once block devices are up, and live for
- *          the rest of the boot.
+ * @note    The mount table is constant-initialized. init() constructs
+ *          the root volume in stable storage once the queue can run.
  * @since   0.1.0
  * @ingroup kernel_fs
  */
@@ -100,7 +95,6 @@ private:
     FileWorld() = default;
 
     Vfs         vfs_;
-    BlockVolume root_{};
     bool        seated_ = false;
     DevFs       devfs_;
     ProcFs      procfs_;

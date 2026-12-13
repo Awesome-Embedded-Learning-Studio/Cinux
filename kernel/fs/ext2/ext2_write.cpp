@@ -809,7 +809,7 @@ base::Result<unsigned long> Ext2::write_locked(FsNode node, unsigned long offset
     while (done < count) {
         const unsigned long kFileBlock  = (offset + done) / kVolumeBlockBytes;
         const unsigned long kBlockShift = (offset + done) % kVolumeBlockBytes;
-        const unsigned long kChunk = base::math::Min(kVolumeBlockBytes - kBlockShift, count - done);
+        const unsigned long kChunk      = std::min(kVolumeBlockBytes - kBlockShift, count - done);
 
         const base::Result<unsigned long> kDisk = ensure_data_block(grown, kFileBlock);
         if (!kDisk.ok()) {

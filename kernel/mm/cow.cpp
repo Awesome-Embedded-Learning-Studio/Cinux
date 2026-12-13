@@ -1,5 +1,8 @@
 #include "kernel/mm/cow.hpp"
 
+#include <memory>
+#include <new>
+
 #include "cinux/addr.hpp"
 #include "cinux/assert.hpp"
 #include "cinux/ptr.hpp"
@@ -108,12 +111,11 @@ bool CloneInto(const AddressSpace& parent, AddressSpace& child, const VmaStore* 
 }
 
 AddressSpace* CloneSharedSpace(const AddressSpace& parent, const VmaStore* ranges) {
-    auto* const kChild = new AddressSpace{};
-    if (kChild == nullptr || !kChild->init()) {
-        delete kChild;
+    std::unique_ptr<AddressSpace> child{new (std::nothrow) AddressSpace{}};
+    if (!child || !child->init()) {
         return nullptr;
     }
-    const bool kCloned = CloneInto(parent, *kChild, ranges);
+    const bool kCloned = CloneInto(parent, *child, ranges);
     // Every leaf the walk marked lost its write permission on the calling
     // processor only. The parent's other threads may hold the writable
     // translation elsewhere, and through it they would write straight
@@ -121,14 +123,12 @@ AddressSpace* CloneSharedSpace(const AddressSpace& parent, const VmaStore* range
     // the leaves it did mark are already read-only in the table.
     arch::space::FlushRemote();
     if (!kCloned) {
-        kChild->teardown();
-        delete kChild;
         return nullptr;
     }
     if (arch::space::ActiveRoot() == parent.root()) {
         arch::space::SwitchRoot(parent.root());
     }
-    return kChild;
+    return child.release();
 }
 
 
