@@ -106,4 +106,4 @@ fbdev 桌面把这套语义用在了三处，咱们一处一处对。WindowFrame
 - `third_party/vesper/third_party/visor/include/visor/ui/widgets/widget.hpp` — Widget 基类：raise/lower、焦点与报脏
 - `third_party/vesper/third_party/visor/include/visor/bindings/host.hpp` — HostTable 宿主接线表：flush、poll_event、clock_ms、spawn 四个座位
 - `kernel/fs/devfs/fb_node.cpp`、`kernel/fs/devfs/input_node.cpp` — `/dev/fb0` 与 event0、event1 的座位，走读在 [Canvas 画布](../drivers/canvas.md)
-- `user/rootfs/buildroot/overlay/etc/init.d/desktop`、`scripts/build-vesper-desk.sh`、`scripts/create_ext2_disk.sh` — 桌面的拉起（inittab respawn 与 gui 会话两条路）、静态编链与 `/bin/vesper` 的落座
+- `user/rootfs/overlay/etc/init.d/desktop`、`scripts/build-vesper-desk.sh`、`scripts/create_ext2_disk.sh` — 桌面的拉起（inittab respawn 与 gui 会话两条路）、静态编链与 `/bin/vesper` 的落座

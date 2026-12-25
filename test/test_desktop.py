@@ -102,6 +102,8 @@ def type_text(monitor, text):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", default="build/boot/cinux-boot.img")
+    parser.add_argument("--volume", type=pathlib.Path,
+                        help="development volume to boot (default: boot/native-build.ext2)")
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--keep", action="store_true", help="keep shots under build/desktop/")
     args = parser.parse_args()
@@ -113,7 +115,8 @@ def main():
     if mon_path.exists():
         mon_path.unlink()
 
-    flags = device_args(args.image, "qemu-eco-args.txt")
+    # The GUI session is the volume's own: inittab starts the desk for cinux.
+    flags = device_args(args.image, "qemu-device-args.txt", args.volume)
     devices = []
     index = 0
     while index < len(flags):

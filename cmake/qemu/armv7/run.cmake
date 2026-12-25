@@ -4,6 +4,11 @@ find_program(CINUX_ARM_QEMU qemu-system-arm REQUIRED)
 set(CINUX_ARM_RUN_SECONDS 55 CACHE STRING "How long the arm_boot check lets QEMU run")
 set(CINUX_ARM_DTB_ADDR 0x81000000)
 
+# The run and boot-check targets mount the SD card lightroot assembles from
+# the development partition.
+set(CINUX_ARM_ROOTFS_VOLUME "${CINUX_LIGHTROOT_VOLUME}")
+set(_cinux_arm_rootfs_target lightroot_rootfs)
+
 # Validate the actual arguments, not regex matches in the CMake source.
 set(arm_boot_args
     "-DCINUX_PYTHON_EXECUTABLE=${CINUX_PYTHON_EXECUTABLE}"
@@ -12,7 +17,7 @@ set(arm_boot_args
     "-DRUN_SECONDS=${CINUX_ARM_RUN_SECONDS}"
     "-DDEVICE_FILE=$<TARGET_PROPERTY:arm_dtb,CINUX_DTB>"
     "-DDEVICE_ADDR=${CINUX_ARM_DTB_ADDR}"
-    "-DSD_FILE=${CINUX_BUILDROOT_VOLUME}"
+    "-DSD_FILE=${CINUX_ARM_ROOTFS_VOLUME}"
     "-DEXPECTED_BANNER=Cinux armv7: alive on i.MX6ULL"
     "-DEXPECTED_TICK=tick 1"
     "-DEXPECTED_MEMORY=dtb memory 0x80000000"
@@ -76,6 +81,8 @@ add_test(NAME arm_init
             "CINUX_ARM_RUN_SECONDS=${CINUX_ARM_RUN_SECONDS}"
             "CINUX_PYTHON_EXECUTABLE=${CINUX_PYTHON_EXECUTABLE}"
             "CINUX_ARM_QEMU=${CINUX_ARM_QEMU}"
+            "CINUX_ARM_ROOTFS=${CINUX_ARM_ROOTFS_VOLUME}"
+            "CINUX_ARM_ROOTFS_TARGET=${_cinux_arm_rootfs_target}"
             bash "${CMAKE_SOURCE_DIR}/scripts/checks/check-armv7-init.sh")
 set_tests_properties(arm_init PROPERTIES TIMEOUT 300)
 
@@ -84,20 +91,25 @@ add_test(NAME arm_desk
             "CINUX_ARM_BUILD=${CMAKE_BINARY_DIR}"
             "CINUX_ARM_QEMU=${CINUX_ARM_QEMU}"
             "CINUX_PYTHON_EXECUTABLE=${CINUX_PYTHON_EXECUTABLE}"
+            "CINUX_ARM_ROOTFS=${CINUX_ARM_ROOTFS_VOLUME}"
+            "CINUX_ARM_ROOTFS_TARGET=${_cinux_arm_rootfs_target}"
             bash "${CMAKE_SOURCE_DIR}/scripts/checks/check-armv7-desk.sh")
 set_tests_properties(arm_desk PROPERTIES TIMEOUT 900)
 add_test(NAME arm_gui_keyboard
     COMMAND ${CINUX_PYTHON_EXECUTABLE} "${CMAKE_SOURCE_DIR}/test/test_armv7_gui_keyboard.py"
-            --build "${CMAKE_BINARY_DIR}" --qemu "${CINUX_ARM_QEMU}")
+            --build "${CMAKE_BINARY_DIR}" --qemu "${CINUX_ARM_QEMU}"
+            --rootfs "${CINUX_ARM_ROOTFS_VOLUME}")
 set_tests_properties(arm_gui_keyboard PROPERTIES TIMEOUT 150)
 
 set_tests_properties(arm_boot arm_init arm_desk arm_gui_keyboard PROPERTIES RESOURCE_LOCK cinux_qemu)
 
-add_custom_target(test_arm DEPENDS arm_selftest arm_image arm_init_gui_trace_dtb buildroot_volume)
+add_custom_target(test_arm DEPENDS arm_selftest arm_image arm_init_gui_trace_dtb ${_cinux_arm_rootfs_target})
 
-# The interactive GUI may use an external card instead of Buildroot.
-set(CINUX_ARM_ROOTFS "${CINUX_BUILDROOT_VOLUME}"
-    CACHE FILEPATH "rootfs card the armv7 run targets mount")
+# An explicitly named custom card replaces the development volume.
+set(CINUX_ARM_ROOTFS "" CACHE FILEPATH "Optional custom SD card for the GUI")
+if(NOT CINUX_ARM_ROOTFS OR CINUX_ARM_ROOTFS STREQUAL CINUX_LIGHTROOT_VOLUME)
+    set(CINUX_ARM_ROOTFS "${CINUX_ARM_ROOTFS_VOLUME}")
+endif()
 add_custom_target(run
     COMMAND ${CINUX_ARM_QEMU} -M mcimx6ul-evk -kernel $<TARGET_FILE:arm_image>
             -device loader,file=$<TARGET_PROPERTY:arm_init_gui_dtb,CINUX_DTB>,addr=${CINUX_ARM_DTB_ADDR},force-raw=on
@@ -108,6 +120,6 @@ add_custom_target(run
     USES_TERMINAL
     VERBATIM
     COMMENT "Booting full Cinux on armv7 (GUI desk, console shell on this terminal)")
-if(CINUX_ARM_ROOTFS STREQUAL CINUX_BUILDROOT_VOLUME)
-    add_dependencies(run buildroot_volume)
+if(CINUX_ARM_ROOTFS STREQUAL CINUX_ARM_ROOTFS_VOLUME)
+    add_dependencies(run ${_cinux_arm_rootfs_target})
 endif()

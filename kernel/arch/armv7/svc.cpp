@@ -175,9 +175,6 @@ const NeutralService kNeutralServices[] = {
     {cinux::armv7::syscall_nr::kAccess, &cinux::syscall::HandleAccess},
     {cinux::armv7::syscall_nr::kSocket, &cinux::syscall::HandleSocket},
     {cinux::armv7::syscall_nr::kConnect, &cinux::syscall::HandleConnect},
-    // The 16-bit id spellings beside their 32-bit kin: the answer is
-    // the same word.
-    {cinux::armv7::syscall_nr::kGeteuid16, &cinux::syscall::HandleGeteuid},
     {cinux::armv7::syscall_nr::kFstatat64, &cinux::syscall::HandleNewfstatat},
     {cinux::armv7::syscall_nr::kClose, &cinux::syscall::HandleClose},
     {cinux::armv7::syscall_nr::kLseek, &cinux::syscall::HandleLseek},
@@ -248,6 +245,8 @@ const NeutralService kNeutralServices[] = {
     {cinux::armv7::syscall_nr::kGetgid32, &cinux::syscall::HandleGetgid},
     {cinux::armv7::syscall_nr::kGeteuid32, &cinux::syscall::HandleGeteuid},
     {cinux::armv7::syscall_nr::kGetegid32, &cinux::syscall::HandleGetegid},
+    {cinux::armv7::syscall_nr::kSetuid32, &cinux::syscall::HandleSetuid},
+    {cinux::armv7::syscall_nr::kSetgid32, &cinux::syscall::HandleSetgid},
     // The exec face: the neutral builder stages the disk's program,
     // swaps the address space, and rewrites the frame; the bridge
     // below carries the new entry into the trap.

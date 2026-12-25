@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Network smoke on a two-CPU guest using the configured ecosystem volume."""
+"""Network, TTY and SMP smoke on a two-CPU guest.
+
+Runs on a copy of the development volume with a root shell and the test
+programs the checks type by name.
+"""
 
 import argparse
 import os
@@ -8,6 +12,8 @@ import re
 import sys
 import tempfile
 import time
+
+from guest_volume import Fixture
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "mcp"))
 import qemu
@@ -51,18 +57,27 @@ def run_command(session, command, patterns, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="build/boot/cinux-boot.img")
+    parser.add_argument("--volume", help="development volume to copy (default: boot/native-build.ext2)")
     parser.add_argument("--log", type=pathlib.Path, default=pathlib.Path("build/net-ping.log"))
     args = parser.parse_args()
-    config = "qemu-eco-args.txt"
+    config = "qemu-device-args.txt"
     devices = device_args(args.image, config)
     if devices[devices.index("-accel") + 1] == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
         parser.error("configured KVM is unavailable or inaccessible")
     # Do not remove an interactive MCP session's socket or serial transcript.
     args.log.parent.mkdir(parents=True, exist_ok=True)
+    fixture = Fixture(args.image, args.volume)
+    fixture.root_shell()
+    fixture.programs("/bin/ttydemo", "/bin/hello", "/bin/smpstress")
+    fixture.scripts()
     with tempfile.TemporaryDirectory(dir=args.log.parent, prefix="ping-") as temporary:
         qemu.MON_PATH = str(pathlib.Path(temporary) / "monitor")
         qemu.SERIAL_PATH = str(pathlib.Path(temporary) / "serial")
-        return run(qemu.Session(args.image, config_name=config, snapshot=True), args.log)
+        try:
+            return run(qemu.Session(args.image, config_name=config, snapshot=True, volume=fixture.volume),
+                       args.log)
+        finally:
+            fixture.close()
 
 
 def run(session, log):
@@ -72,7 +87,7 @@ def run(session, log):
         run_command(session, "ping -c 3 -W 2 10.0.2.2",
                     [r"bytes from 10\.0\.2\.2", r"3 packets transmitted", r"/ #"], 15)
         run_command(session, "ping -c 1 -W 1 10.0.2.254",
-                    [r"1 packets transmitted, 0 packets received", r"/ #"], 10)
+                    [r"1 packets transmitted, 0 received", r"/ #"], 10)
         offset = len(serial_text())
         session.sendkeys(command_keys("ping 10.0.2.2"))
         wait_after(offset, [r"bytes from 10\.0\.2\.2"], 10)

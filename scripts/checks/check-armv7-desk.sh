@@ -13,7 +13,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "${here}/../.." && pwd)"
 build="${CINUX_ARM_BUILD:-${repo}/build-armv7}"
 mkdir -p "${build}" || exit 1
-image="${CINUX_ARM_DESK_IMG:-${build}/boot/native-build.ext2}"
+rootfs_target="${CINUX_ARM_ROOTFS_TARGET:-lightroot_rootfs}"
+image="${CINUX_ARM_DESK_IMG:-${CINUX_ARM_ROOTFS:-${build}/boot/native-build.ext2}}"
 shot="${CINUX_ARM_DESK_SHOT:-${build}/armv7-desk.ppm}"
 shot2="${CINUX_ARM_DESK_PAIR_SHOT:-${build}/armv7-desk-pair.ppm}"
 shot3="${CINUX_ARM_DESK_CLOSED_SHOT:-${build}/armv7-desk-closed.ppm}"
@@ -38,7 +39,7 @@ build_log="${build}/check-armv7-desk.build.log"
 # The flock serializes this build against the init check's build:
 # parallel ctest runs both scripts on one build directory, and two
 # builders would race on build.ninja.
-if ! flock "${build}/build.lock" cmake --build "${build}" --target arm_image buildroot_volume arm_init_gui_trace_dtb \
+if ! flock "${build}/build.lock" cmake --build "${build}" --target arm_image "$rootfs_target" arm_init_gui_trace_dtb \
         >"${build_log}" 2>&1; then
     echo "[check-armv7-desk] build failed, tail of ${build_log}:" >&2
     tail -n 40 "${build_log}" >&2

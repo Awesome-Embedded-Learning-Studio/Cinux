@@ -16,13 +16,17 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "mcp"))
-from qemu_args import qemu_command
+from qemu_args import device_args, qemu_command
+
+from guest_volume import Fixture
 
 
 def main():
     root = pathlib.Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=pathlib.Path, default=root / "build")
+    parser.add_argument("--volume", type=pathlib.Path,
+                        help="development volume to copy (default: boot/native-build.ext2)")
     parser.add_argument("--accel", choices=("kvm", "tcg"))
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--log-dir", type=pathlib.Path)
@@ -34,7 +38,10 @@ def main():
         disk.seek(32 * 512)
         if disk.read(len(kernel)) != kernel:
             parser.error("boot image differs from kernel.bin; rebuild target boot_image")
-    options = (build / "qemu-eco-args.txt").read_text().splitlines()
+    # The root shell that types the commands is a fixture of the copy.
+    fixture = Fixture(image, args.volume)
+    fixture.root_shell()
+    options = device_args(image, "qemu-device-args.txt", fixture.volume)
     if args.accel:
         options[options.index("-accel") + 1] = args.accel
         options[options.index("-cpu") + 1] = "host" if args.accel == "kvm" else "max"
@@ -127,6 +134,7 @@ def main():
             if vm is not None and vm.poll() is None:
                 vm.terminate()
                 vm.wait(timeout=5)
+            fixture.close()
 
 
 if __name__ == "__main__":

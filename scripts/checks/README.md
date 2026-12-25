@@ -35,7 +35,7 @@ bash scripts/checks/run-cell.sh ecosystem Release checks build-checks
 | host-tests | Release × ASan+UBSan+LSan / TSan | 全部 host 套件，两格均开启 lockdep |
 | kernel-tests | Debug / Release × none / UBSan / lockdep | 六格，每格全部 host、单核/双核机内测试，并启动生产内核验证 PID1、BusyBox 与生态基础件 |
 | ecosystem | Release × none / UBSan+lockdep | 复用上表生态脚本；组合检查格额外跑全部 host 与机内测试 |
-| native（独立 workflow） | Release × none / UBSan+lockdep | Buildroot 空开发盘、原生 CMake 全量/增量/改源重建、新产物启动、GUI、命令行及 GUI 各三轮持久化/fsck |
+| native（独立 workflow） | Release × none / UBSan+lockdep | lightroot 空开发盘、原生 CMake 全量/增量/改源重建、新产物启动、GUI、命令行及 GUI 各三轮持久化/fsck |
 
 前三项与测试基础设施回归在 push/PR/手动触发。native 任务约一小时，只在手动触发时运行，本地完整矩阵不默认重复这类长测试。单独运行：
 
@@ -43,7 +43,7 @@ bash scripts/checks/run-cell.sh ecosystem Release checks build-checks
 bash scripts/checks/run-cell.sh native Release checks build-ci-native
 ```
 
-native 使用独立的新构建目录，发现已有开发盘就拒绝运行，避免覆盖日常开发成果。生态、网络与 GUI 冒烟使用 `ext2.img` 夹具及 QEMU snapshot，不依赖日常 `native-build.ext2`；完整自编译和持久化使用各自的专用磁盘。
+native 使用独立的新构建目录，发现已有开发盘就拒绝运行，避免覆盖日常开发成果。生态、网络与 GUI 冒烟启动的是同一张 lightroot 开发卷：以 QEMU snapshot 只读启动，需要根 shell、fstab 或测试程序的测试由 `test/guest_volume.py` 拷一份卷再注入，日常的 `native-build.ext2` 不被改写；完整自编译和持久化同样使用卷副本。
 
 Debug 内核使用 `-O0`，Release 的 host 与内核统一使用 `-O2`，不再由固定 `-O2` 覆盖 Debug，也不沿用 CMake 的 host Release `-O3` 默认值。当前注册 86 个 host CTest 套件、22 个机内测试镜像：19 个镜像分别跑 CPU1/CPU2，`block`、`smp`、`smp_pipe` 的屏障明确要求双核，只注册 CPU2，共 41 个机内 CTest。CPU2 参数不代表每个测试都启动 AP；跨核参与由这三套测试及用户态 SMP 压测各自断言。
 
@@ -53,7 +53,9 @@ SMP 测试用一个有序记录数组保证“引导分配失败注入→AP 自�
 
 `test/ctest-baseline.json` 锁定已注册的套件及 CPU 腿；每格配置后检查，允许新增，删除/改名须显式更新基线。它不统计套件内部的断言数。机内 runner 同时检查退出码和至少一例通过、零失败的串口总结，拒绝空跑或失败数截断造成的假绿。CTest 的 `RESOURCE_LOCK` 保证并行调用 CTest 时机内测试仍串行。各 CI 格保留 CMake 配置、测试目录清单、CTest/串口日志及相应 GUI 截图。
 
-CI 固定 Ubuntu 24.04 和 GCC/G++ 14，并递归检出 GUI 子模块。KVM 任务先检查设备和 API，缺席即失败；GitHub 对嵌套虚拟化[不提供正式支持保证](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)，因此不能将某次 runner 的能力当作永久保证。native 使用固定 SHA-256 的 e2fsprogs 1.47.2，启用 libarchive 并实测 tar 装盘；Ubuntu 24.04 自带的 [mke2fs 1.47.0 仅支持目录输入](https://manpages.ubuntu.com/manpages/noble/man8/mke2fs.8.html)，不满足现有 Buildroot 账号元数据装盘路径。
+CI 固定 Ubuntu 24.04 和 GCC/G++ 14，并递归检出 Vesper 与 lightroot 两个子模块。KVM 任务先检查设备和 API，缺席即失败。GitHub 对嵌套虚拟化[不提供正式支持保证](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)，因此不能将某次 runner 的能力当作永久保证。
+
+kernel、ecosystem 和 native 都要用 lightroot 的开发卷。Ubuntu 24.04 自带的 [mke2fs 1.47.0 仅支持目录输入](https://manpages.ubuntu.com/manpages/noble/man8/mke2fs.8.html)，所以共用的 [setup-cinux](../../.github/actions/setup-cinux/action.yml) 会运行 [setup-mke2fs.sh](setup-mke2fs.sh)，校验 e2fsprogs 1.47.2 源码包的 SHA-256，启用 libarchive，再用一个小 tar 包实际写入并读回文件。仅运行 host 测试时不需要这一步。
 
 ASan 与 TSan 不能放在同一次构建，配置时同时开启会失败。Host sanitizer 选项不传给 boot、user 或 freestanding kernel；内核 UBSan 使用编译器 trap，无需链接宿主 sanitizer runtime。普通 shell 镜像与内核检查镜像均生成；涉及用户态交互的改动，还必须分别实弹验证对应镜像，自动模块测试不能代替该步骤。
 
@@ -69,7 +71,7 @@ lockdep 沿用 legacy 的锁顺序图思路，SpinLedger 记录 per-CPU 持锁�
 
 ```sh
 cmake -S . -B build
-cmake --build build --parallel 4 --target boot_image eco_img
+cmake --build build --parallel 4 --target test_guest
 python3 test/test_desktop.py
 ```
 
@@ -79,17 +81,17 @@ python3 test/test_desktop.py
 
 桌面源码由公开仓库的 Git 子模块放在 `third_party/vesper`，版本由 gitlink 固定；初始化使用 `git submodule update --init --recursive`。源码和头文件是产物依赖，更新后会重新构建静态桌面并刷新 ext2；每个 Cinux 构建目录使用自己的 `third_party/vesper/` 输出目录。
 
-日常 `run`、`run_debug` 和 `run_gui` 全部走单盘形态：card_image 把引导链和 Buildroot 开发盘 `boot/native-build.ext2`（含 `/home/cinux/Cinux`）烤进同一张 `boot/cinux.img`。首次准备按下面的 `buildroot_rootfs` 命令执行；之后启动会复用盘内工作。`qemu-run-args.txt` 记录串口档参数，`qemu-gui-args.txt` 记录窗口档参数；测试仍使用 `qemu-device-args.txt` 中的生态夹具盘，避免改写开发环境。
+日常 `run`、`run_debug` 和 `run_gui` 全部走单盘形态：card_image 把引导链和 lightroot 开发盘 `boot/native-build.ext2`（含 `/home/cinux/Cinux`）烤进同一张 `boot/cinux.img`。启动目标缺卷时自动先构建它；之后启动会复用盘内工作。`qemu-run-args.txt` 记录串口档参数，`qemu-gui-args.txt` 记录窗口档参数；guest 测试通过 `qemu-device-args.txt` 把开发卷挂在备用硬盘座上启动。
 
 `run_gui` 传递 GUI 初始环境，由 BusyBox init 自动以 `cinux` 用户启动桌面，串口终端继续可用；`run`、`run_debug` 保持命令行。开发盘上的 `inittab` 和启动服务共用，无需切换或改写 rootfs。GUI 编译与补全脚本先等待自动桌面出现，再执行测试命令。
 
-完整项目的原生 CMake 构建及 Buildroot 配置由 [user/rootfs/buildroot](../../user/rootfs/buildroot/README.md) 管理：
+完整项目的原生 CMake 构建在 lightroot 开发卷上进行，卷的配方见 [user/rootfs/lightroot](../../user/rootfs/lightroot/README.md)：
 
 ```sh
 cmake -B build -S .
-cmake --build build --parallel 4 --target buildroot_rootfs
+cmake --build build --parallel 4 --target boot_image lightroot_rootfs qemu_disks
 python3 test/test_native_build.py
 python3 test/test_native_gui.py
 ```
 
-该路径使用 Buildroot 产出的基础 rootfs，并通过 `BR2_ROOTFS_OVERLAY` 合入源码和原生开发工具。从空目录运行真实 CMake/Ninja，覆盖引导器、用户程序、完整内核和启动镜像，再核对产物哈希、重新启动并编译运行 hello。开发卷为 1536 MiB，guest 为 2 vCPU、1024 MiB RAM；日志 `build/native-build.serial.log`、`build/native-build-reboot.serial.log`，GUI 证据 `build/native-gui/`。KVM 与四矩阵验收串行。显式重建 rootfs 会覆盖开发卷；日常使用 `run` / `run_gui` 保留卷中工作。配置、覆盖片段、工具来源及重建边界详见上述目录说明。
+该路径使用 lightroot 产出的开发卷：BusyBox、glibc 运行库和骨架由 lightroot 组装，源码和原生开发工具由 `user/rootfs/prepare.py` 作为开发层合入。从空目录运行真实 CMake/Ninja，覆盖引导器、用户程序、完整内核和启动镜像，再核对产物哈希、重新启动并编译运行 hello。开发卷为 1536 MiB，guest 为 2 vCPU、1024 MiB RAM；日志 `build/native-build.serial.log`、`build/native-build-reboot.serial.log`，GUI 证据 `build/native-gui/`。KVM 与四矩阵验收串行。显式重建 rootfs 会覆盖开发卷；日常使用 `run` / `run_gui` 保留卷中工作。配置、覆盖片段、工具来源及重建边界详见上述目录说明。

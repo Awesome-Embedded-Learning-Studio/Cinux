@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare the source-only Cinux development overlay for Buildroot."""
+"""Generate the Cinux development layer: host toolchain, sources and boot config.
+
+lightroot's overlay hook runs this script in a private copy of the build
+directory and merges the result into the development volume.
+"""
 import argparse
 import pathlib
 import re
@@ -70,23 +74,22 @@ def source_ignores(directory, names):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--overlay-only', action='store_true', help='only generate the BR2_ROOTFS_OVERLAY directory')
+    parser.add_argument('--overlay-only', action='store_true', help='generate the development layer directory')
     parser.add_argument('--build-dir', type=pathlib.Path, default=pathlib.Path('build'))
     parser.add_argument('--arch', default='x86_64', choices=['x86_64', 'armv7'])
     args = parser.parse_args()
-    repo = pathlib.Path(__file__).resolve().parents[3]
+    repo = pathlib.Path(__file__).resolve().parents[2]
     build = args.build_dir.resolve()
-    overlay_root = build / 'buildroot/overlay'
+    overlay_root = build / 'overlay'
     shutil.rmtree(overlay_root, ignore_errors=True)
     root = overlay_root
     (root / 'etc').mkdir(parents=True, exist_ok=True)
     if args.arch == 'armv7':
-        # No native compiler rides the armv7 volume: buildroot has no
-        # target-side gcc, and the x86 staging binaries could not run in
-        # the arm guest anyway. The guest works through the busybox the
-        # defconfig builds; the source tree stays for reference. The
-        # cross-built fbdev desk joins the volume the same way the x86
-        # lane's vesper rides the development volume.
+        # No native compiler rides the armv7 volume: the x86 staging
+        # binaries could not run in the arm guest anyway. The guest works
+        # through the cross-built busybox; the source tree stays for
+        # reference. The cross-built fbdev desk joins the volume the same
+        # way the x86 lane's vesper rides the development volume.
         desk = build / 'armv7-vesper/desk'
         if desk.exists():
             (root / 'bin').mkdir(parents=True, exist_ok=True)
@@ -108,7 +111,7 @@ def main():
         else:
             shutil.copy2(item, source / name)
     if args.arch == 'armv7':
-        merge_overlay(repo / 'user/rootfs/buildroot/overlay', root)
+        merge_overlay(repo / 'user/rootfs/overlay', root)
         # The boot ladder's mount check reads this one fixture from the
         # card. Staged after the overlay merge so the 99-byte motd wins
         # over the banner.
@@ -116,7 +119,7 @@ def main():
         shutil.copy2(seeds / 'motd.txt', root / 'etc' / 'motd')
         for name in ('zh.txt', 'zh_ascii.txt'):
             shutil.copy2(seeds / name, root / 'etc' / name)
-        print(f'[native-build] BR2_ROOTFS_OVERLAY={overlay_root}', flush=True)
+        print(f'[development] overlay={overlay_root}', flush=True)
         return
     stage_python(root)
     shutil.copytree('/usr/include', root / 'usr/include', dirs_exist_ok=True)
@@ -141,9 +144,9 @@ def main():
     for name, target in (('cc', 'gcc'), ('c++', 'g++')):
         (root / 'usr/bin' / name).unlink(missing_ok=True)
         (root / 'usr/bin' / name).symlink_to(target)
-    merge_overlay(repo / 'user/rootfs/buildroot/overlay', root)
+    merge_overlay(repo / 'user/rootfs/overlay', root)
     copy_file(build / 'glibc/vesper-desk', root, '/bin/vesper')
-    print(f'[native-build] BR2_ROOTFS_OVERLAY={overlay_root}', flush=True)
+    print(f'[development] overlay={overlay_root}', flush=True)
 
 
 if __name__ == '__main__':

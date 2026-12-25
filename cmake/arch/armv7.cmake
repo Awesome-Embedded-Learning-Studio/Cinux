@@ -1,5 +1,4 @@
 set(CINUX_PER_CPU_SLOTS 4)
-set(CINUX_BUILDROOT_CONFIG cinux_armv7_defconfig)
 set(CINUX_OVERLAY_TARGETS vesper_desk)
 
 # The kernel is freestanding. The separate Linux toolchain builds userland.
@@ -22,8 +21,8 @@ function(cinux_arch_targets)
         COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/create/build-armv7-vesper-desk.sh"
                 "${CMAKE_BINARY_DIR}/armv7-vesper/desk"
         BYPRODUCTS "${CMAKE_BINARY_DIR}/armv7-vesper/desk"
-        COMMENT "Cross-compiling the ARM desktop for the Buildroot overlay"
+        COMMENT "Cross-compiling the ARM desktop for the development volume"
         VERBATIM)
-    add_subdirectory(user/rootfs/buildroot)
+    add_subdirectory(user/rootfs/lightroot)
     include(cmake/qemu/armv7/run.cmake)
 endfunction()

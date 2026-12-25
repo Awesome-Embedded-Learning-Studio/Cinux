@@ -38,7 +38,7 @@ host-tests 是 Release 乘 asan、tsan 的两路，两路跑的都是 `run-cell.
 
 kernel-tests 是 Debug 与 Release 乘 none、ubsan、lockdep 的六路，超时给了 60 分钟。每路跑完 `run-cell.sh kernel` 之后还要追加一场生产内核的实弹，`test_station33_ecosystem.py` 拿该路自己烤出来的镜像把正式内核启动起来，过一遍 BusyBox 与生态基础件的检查。Debug 的 none 路挂了还有一场专门的验尸等着咱们：把 QEMU 按 `qemu-command.txt` 记录的参数拉起来，开上 gdbstub（QEMU 的 GDB 调试桩），gdb 帮咱们批量采样两轮，寄存器、全部线程的栈回溯与 PC 附近的指令写进 `autopsy-gdb.txt`，串口另存的是 `autopsy-serial.log`，步骤名自己写的就是 `Autopsy the frozen guest via QEMU gdbstub`。
 
-ecosystem 是 none 与 checks 的两路，超时给了 60 分钟。checks 这一路要多跑一遍 kernel 的 Release checks，它替咱们把组合检查下的 host 与机内测试也过了一遍，跑完了才在同一个构建树里进生态实弹。生态、网络与 GUI 的冒烟用的都是 `ext2.img` 夹具（测试用的现成盘）加 QEMU 的 snapshot 模式，README 写明了这个边界，日常的开发盘它们碰不到。
+ecosystem 是 none 与 checks 的两路，超时给了 60 分钟。checks 这一路要多跑一遍 kernel 的 Release checks，它替咱们把组合检查下的 host 与机内测试也过了一遍，跑完了才在同一个构建树里进生态实弹。生态、网络与 GUI 的冒烟启动的都是 lightroot 开发卷，以 QEMU 的 snapshot 模式只读启动，需要根 shell、fstab 或测试程序的测试由 `test/guest_volume.py` 拷一份卷再注入，README 写明了这个边界，日常的开发盘它们碰不到。
 
 native 的家不在 ci.yml 里，咱们到 `.github/workflows/native.yml` 里找它。这个 workflow 只在手动触发时跑，native 乘 none、checks 的两档，一共排成两路，每路的超时给了 120 分钟。跑之前要用 `setup-mke2fs.sh` 装一份 e2fsprogs 1.47.2，它是 ext2 文件系统的用户态工具包，版本是拿 SHA-256 校验值固定的，为什么不用发行版自带的，[构建脚本](scripts.md)讲过了。它是长任务，本地完整矩阵也不默认重复这两路。
 

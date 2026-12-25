@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""Boot the development volume and check its BusyBox, init, mounts and libc.
+
+The volume logs cinux in and carries no fstab or test programs, so this
+check runs on a copy with a root shell, an fstab, hello-glibc and ecotest.
+"""
 import argparse
 import os
 import pathlib
@@ -8,6 +13,8 @@ import subprocess
 import sys
 import time
 
+from guest_volume import Fixture
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "mcp"))
 from qemu_args import device_args, qemu_command
 
@@ -15,12 +22,18 @@ from qemu_args import device_args, qemu_command
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", default="build/boot/cinux-boot.img")
+    parser.add_argument("--volume", help="development volume to copy (default: boot/native-build.ext2)")
     parser.add_argument("--timeout", type=float, default=30)
     args = parser.parse_args()
     build = pathlib.Path(args.image).resolve().parent.parent
     log = build / "ecosystem.serial.log"
+    fixture = Fixture(args.image, args.volume)
+    fixture.root_shell()
+    fixture.fstab()
+    fixture.programs("/bin/hello-glibc", "/bin/ecotest")
     process = subprocess.Popen(
-        [*qemu_command(args.image), *device_args(args.image, "qemu-eco-args.txt"), "-snapshot",
+        [*qemu_command(args.image), *device_args(args.image, "qemu-device-args.txt", fixture.volume),
+         "-snapshot",
          "-drive", f"format=raw,file={args.image}", "-serial", "stdio", "-monitor", "none"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
@@ -72,7 +85,8 @@ def main():
             raise RuntimeError("fstab did not mount tmpfs")
         command("echo tmpfs >/tmp/probe; cat /tmp/probe; echo TMPFS_$?", "TMPFS_0")
         command("ecotest --guest", "ECOSYSTEM_PASS shm unix poll relro")
-        print(f"[ecosystem] PASS: glibc, init PID 1, 14/14 applets, fstab/tmpfs, shm/AF_UNIX/poll ({log})")
+        print(f"[ecosystem] PASS: development volume boots, glibc, init PID 1, 14/14 applets, "
+              f"fstab/tmpfs, shm/AF_UNIX/poll ({log})")
         return 0
     except RuntimeError as error:
         print(f"[ecosystem] FAIL: {error}")
@@ -91,6 +105,7 @@ def main():
         process.terminate()
         process.wait(timeout=5)
         log.write_bytes(transcript)
+        fixture.close()
 
 
 if __name__ == "__main__":

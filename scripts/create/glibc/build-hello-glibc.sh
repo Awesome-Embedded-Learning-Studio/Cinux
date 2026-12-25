@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds the glibc-linked hello the ecosystem check fires: a non-PIE
 # ET_EXEC carrying PT_INTERP = /lib64/ld-linux-x86-64.so.2, linked
-# against the host's glibc. The baked interpreter path is the guest's
-# path, so -Wl,-dynamic-linker overrides the host toolchain's own, and
-# libc.so.6 rides along on the volume at /lib/libc.so.6, a directory the
-# loader searches by default when no cache file exists.
+# against the host's glibc. The development volume seats that loader and
+# the host libc where the staging tree put them, and the loader finds the
+# libc through its default search, the same way the guest's own gcc-built
+# programs do. No runpath: /lib holds the cross toolchain's glibc, a
+# different build from the loader.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +36,6 @@ EOF
 
 "$gcc" -no-pie -Os -Wl,--build-id=none \
     -Wl,-dynamic-linker,/lib64/ld-linux-x86-64.so.2 \
-    -Wl,-rpath,/lib \
     "$src" -o "$out"
 
 file "$out"

@@ -1,3 +1,6 @@
 [submodule "third_party/vesper"]
 	path = third_party/vesper
 	url = https://github.com/Awesome-Embedded-Learning-Studio/vesper.git
+[submodule "third_party/lightroot"]
+	path = third_party/lightroot
+	url = https://github.com/Awesome-Embedded-Learning-Studio/lightroot.git
