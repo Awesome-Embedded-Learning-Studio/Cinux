@@ -17,10 +17,11 @@ BOOT_WAIT_SECONDS = 4.0
 
 
 class Session:
-    def __init__(self, image, config_name="qemu-run-args.txt", snapshot=False):
+    def __init__(self, image, config_name="qemu-run-args.txt", snapshot=False, volume=None):
         self.image = image
         self.config_name = config_name
         self.snapshot = snapshot
+        self.volume = volume
         self.mon = None
         self.proc = None
 
@@ -30,7 +31,7 @@ class Session:
                 os.unlink(stale)
         self.proc = subprocess.Popen(
             [
-                *qemu_command(self.image), *device_args(self.image, self.config_name),
+                *qemu_command(self.image), *device_args(self.image, self.config_name, self.volume),
                 *(["-snapshot"] if self.snapshot else []),
                 "-drive", f"format=raw,file={self.image}",
                 "-serial", f"file:{SERIAL_PATH}",

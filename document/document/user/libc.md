@@ -2,7 +2,7 @@
 
 ## 功能概述
 
-这一页咱们把 ring 3 手里的 C 库家当盘点一遍。Cinux 的用户态今天住着两个世界。一界是仓库里自己写的 freestanding（不带操作系统与完整标准库的编译环境）程序，它们不链任何现成的 libc，家当是一份入口汇编、一层系统调用桩和几枚与内核共享的头文件。另一界是 buildroot（把完整的 Linux 用户态根文件系统自动装配起来的构建框架）装进开发盘的真实 glibc 世界，BusyBox、机内的编译工具链、桌面程序都在那边过日子。两界踩的是同一套系统调用约定，这一页的主线就是把约定本身认清楚，再把两界各自的家当点一遍，材料全部对着当前的源码来。
+这一页咱们把 ring 3 手里的 C 库家当盘点一遍。Cinux 的用户态今天住着两个世界。一界是仓库里自己写的 freestanding（不带操作系统与完整标准库的编译环境）程序，它们不链任何现成的 libc，家当是一份入口汇编、一层系统调用桩和几枚与内核共享的头文件。另一界是 lightroot（Cinux 制作根文件系统的轻量工具集，源码在 third_party/lightroot 子模块）装进开发盘的真实 glibc 世界，BusyBox、机内的编译工具链、桌面程序都在那边过日子。两界踩的是同一套系统调用约定，这一页的主线就是把约定本身认清楚，再把两界各自的家当点一遍，材料全部对着当前的源码来。
 
 兄弟页的分工咱们在开头摆明白。系统调用进了内核之后的查表与指针搬运归[系统调用](../kernel/syscall.md)，fork、execve 与 wait 的装载细节归[进程的复制与替换](../kernel/proc/fork_exec.md)。base 库与内核自己的内存函数归[内核库](../kernel/lib.md)，描述符的号码与打开描述的分工归[文件与路径](../kernel/fs/file_and_path.md)。write 与 read 背后的设备面孔归[Terminal 终端](../kernel/gui/terminal.md)，shell 程序自己的命令面归[Shell](shell.md)。这一页只认用户态随身带的这部分家当，越界的地方咱们都回指。
 
@@ -114,15 +114,15 @@ shell.cpp 走的是更朴素的路子，str_len、str_eq 与 put_text 三个小�
 
 ## glibc 的世界
 
-盘上的另一界由 buildroot 装配，配方的家住在 user/rootfs/buildroot/。固定的版本住在 source.json 里，2026.08.1 的归档带着 SHA-256 的校验值，工具链选的是 Bootlin（提供预编译交叉工具链的厂商）的 x86-64 glibc 外部工具链，init 用的是 BusyBox，rootfs.tar 封的是 ext2 的开发盘，README 给的尺寸是 1536 MiB。用户表 users.txt 里记下的开发用户叫 cinux，UID 与 GID 给的都是 1000。配方与操作的细节 README 写得很全，咱们只挑与 libc 相关的认。
+盘上的另一界由 lightroot 装配，Cinux 专用配方的家住在 user/rootfs/lightroot/，工具本身是 third_party/lightroot 子模块。BusyBox 1.38.0 的归档带着 SHA-256 的校验值，打的是 Buildroot 2026.08.1 那套 12 个补丁，工具链选的是 Bootlin（提供预编译交叉工具链的厂商）的 x86-64 glibc 外部工具链，glibc 的运行库也来自这套工具链，init 用的是 BusyBox，rootfs.tar 封的是 ext2 的开发盘，README 给的尺寸是 1536 MiB。用户表 skeleton/etc/passwd 里记下的开发用户叫 cinux，UID 与 GID 给的都是 1000。配方与操作的细节 README 写得很全，咱们只挑与 libc 相关的认。
 
-构建的装配名单咱们也看一眼，两界的产物送进的是同一张盘。`cmake/rootfs.cmake` 的 ext2 目标把一批用户 ELF 排进了依赖，名单里有 hello、shell、mapper 与各色的 demo，还有 smpstress 的身影。同排进依赖的还有 BusyBox、glibc 版的 hello，与静态链接的 vesper-desk（`third_party` 子模块出的桌面程序）。卷的归属咱们也交代一句：buildroot 的开发盘要是缺了，咱们靠启动目标把它补建出来，ext2 目标自己烤的夹具盘咱们不算进补建的名单。
+构建的装配名单咱们也看一眼，两界的产物送进的是同一张盘。开发卷由 lightroot 制作，BusyBox 与 Bootlin 的 glibc 运行库由它装进卷里，`cmake/rootfs.cmake` 备的是叠在卷上的开发层，名单里有宿主工具链的暂存树与静态链接的 vesper-desk（`third_party` 子模块出的桌面程序），glibc 版的 hello 与 ecotest 这些测试程序不进开发卷，guest 测试要用的时候由 test/guest_volume.py 拷一份卷再注进去。卷的归属咱们也交代一句：lightroot 的开发盘要是缺了，咱们靠启动目标把它补建出来，ext2_ktest_img 自己烤的夹具盘咱们不算进补建的名单。
 
-glibc 侧最直白的证词是 ecotest。rootfs/busybox/ecotest.c 是一份普通的 C17 程序，include 的全是标准头，stdio、stdlib 加上 sys/shm、sys/socket 的这些，构建的旗标是 -std=gnu17，链接挂的选项是 `rpath /lib` 加动态链接器 `/lib64/ld-linux-x86-64.so.2`，产物落的是 build/glibc。它查的面有 System V 的共享内存（shmget、shmat 加父子进程的读写）、AF_UNIX 的流与数据报、poll、mmap 加 mprotect，--guest 参数打开之后查的还有挂载的生死周期。它能跑起来的前提，就是咱们前面对过的全部对上了，号码、寄存器、errno 与字节偏移的每一项都不差，glibc 的 wrapper 才一个字不用改。
+glibc 侧最直白的证词是 ecotest。user/rootfs/ecotest.c 是一份普通的 C17 程序，include 的全是标准头，stdio、stdlib 加上 sys/shm、sys/socket 的这些，构建的旗标是 -std=gnu17，链接挂的选项只有动态链接器 `/lib64/ld-linux-x86-64.so.2`，不带 rpath，产物落的是 build/glibc。不加 rpath 是有缘故的：卷的 /lib 里放的是交叉工具链那套 glibc，宿主的 libc 在 /usr/lib，带上 rpath /lib 会让宿主的加载器去配另一套 libc，程序当场段错误。机内 gcc 编出来的程序不带 rpath，靠加载器的默认查找顺序落到 /usr/lib，ecotest 跟它们走同一条路。它查的面有 System V 的共享内存（shmget、shmat 加父子进程的读写）、AF_UNIX 的流与数据报、poll、mmap 加 mprotect，--guest 参数打开之后查的还有挂载的生死周期。它能跑起来的前提，就是咱们前面对过的全部对上了，号码、寄存器、errno 与字节偏移的每一项都不差，glibc 的 wrapper 才一个字不用改。
 
 动态链接在内核那一侧的对口是装载。exec 读程序头的时候看见 PT_INTERP，就把解释器的路径读出来、装进新的地址空间，入口的位置让给它，座位是 kernel/mm/layout.hpp 里的 kUserInterpreterBase（256 MiB），注释给的道理是确定性要紧，ASLR 是后面的问题。位置无关的主镜像的基址下限是 kUserExecImageBase（512 MiB），每次 exec 还叠一段随机的滑移，入口栈面上的 auxv（内核递给新程序的辅助向量）连 AT_RANDOM 的十六个字节都有出处，RDRAND 抽的，抽不出来的时候这一项干脆就不带了。装载的全过程[进程的复制与替换](../kernel/proc/fork_exec.md)讲过了，咱们不重念。
 
-机内的原生开发环境是 glibc 世界的另一半。prepare.py 打包的是本机 x86-64 glibc 的开发环境，咱们数得过来的家当有 GCC、G++ 与 binutils，也有 CMake、Ninja、Make 与 Python 的名额，头文件与运行库一并合进了 overlay。README 还写明了这套工具不是可移植的发行包，换架构或者换 libc 的时候得另配工具链。overlay 把 Cinux 的平台文件装进了 CMake 的 Modules/Platform，独立的项目在机内配置的时候直接认得这套系统。user/examples/mini-primes 是机内开发环境的演示品，一个只依赖标准库的 C++17 小项目。机内验收的记录住在 buildroot 的 README（`user/rootfs/buildroot/README.md`）里，验收的是环境整体：空目录的全量构建、增量重编译与 GCC 的 hello 都过了，mini-primes 是随 overlay 进盘的示例之一。
+机内的原生开发环境是 glibc 世界的另一半。prepare.py 打包的是本机 x86-64 glibc 的开发环境，咱们数得过来的家当有 GCC、G++ 与 binutils，也有 CMake、Ninja、Make 与 Python 的名额，头文件与运行库一并合进了 overlay。这套工具不是可移植的发行包，打包的是本机的那一套，换架构或者换 libc 的时候得另配工具链。overlay 把 Cinux 的平台文件装进了 CMake 的 Modules/Platform，独立的项目在机内配置的时候直接认得这套系统。user/examples/mini-primes 是机内开发环境的演示品，一个只依赖标准库的 C++17 小项目。机内验收由 test/test_native_build.py 跑，验收的是环境整体：空目录的全量构建、增量重编译与 GCC 的 hello 都过了，mini-primes 是随 overlay 进盘的示例之一。
 
 musl（面向静态链接的轻量 libc 实现）的去处，两份文件头的注释对着读过就都交代了。桩文件的文件头说，musl 进门的时候自带 wrapper，那层桩到时候就退役了（this file retires），因为它对着的 ABI 已经是咱们自己的。内核侧的头文件在号码表的说明里写了同一层意思，静态链接的 musl 程序按这套号码原样发调用（原话是 `issues these numbers verbatim`）。
 
@@ -142,9 +142,9 @@ musl（面向静态链接的轻量 libc 实现）的去处，两份文件头的�
 - `base/include/cinux/format.hpp`、`base/src/format/` — 格式化引擎的公共面与编译单元
 - `kernel/mm/layout.hpp` — 解释器座位与执行镜像基址的常量
 - `kernel/loader/` — ELF 装载与 PT_INTERP 解释器的装载
-- `user/rootfs/buildroot/README.md`、`source.json` — rootfs 的配方说明与固定版本
-- `user/rootfs/buildroot/configs/cinux_defconfig`、`configs/users.txt` — 工具链选择与开发用户表
-- `user/rootfs/busybox/ecotest.c` — glibc 动态链接的生态检查程序
+- `user/rootfs/lightroot/README.md`、`third_party/lightroot/packages/busybox/package.toml` — rootfs 的配方说明与固定版本
+- `user/rootfs/lightroot/x86_64.toml.in`、`skeleton/etc/passwd` — 工具链选择与开发用户表
+- `user/rootfs/ecotest.c` — glibc 动态链接的生态检查程序
 - `user/examples/mini-primes/` — 机内原生编译的示例项目
 - `scripts/glibc/build-hello-glibc.sh` — glibc 版 hello 的构建脚本
-- `cmake/rootfs.cmake` — 两界产物进盘的装配名单
+- `cmake/rootfs.cmake` — 开发层输入与 guest 测试程序的装配名单

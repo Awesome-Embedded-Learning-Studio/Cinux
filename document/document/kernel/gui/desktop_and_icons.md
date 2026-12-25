@@ -8,9 +8,9 @@
 
 ## 拉起链：gui 会话怎么把桌面送上屏幕
 
-桌面的出场要靠一个环境变量来请。CINUX_SESSION 的值不走内核的命令行，QEMU 通过 fw_cfg（客户机在运行中读宿主电脑配置的一条通道）的 `opt/cinux/init-env` 项把它递进来，内核只负责把这项有界的初始环境交给 `/sbin/init`（busybox 的 init，读的是 `/etc/inittab`），这套安排的说明在 `user/rootfs/buildroot/README.md` 里写着，咱们照着它转述。`inittab` 给它的行是 `::once:/bin/sh /etc/init.d/desktop`，sysinit 是 inittab 里排在最前的那类系统初始化条目，init 跑完了它，就来执行 desktop 的那一行。脚本认的条件只有一个，CINUX_SESSION 等于 gui 的时候，它经 `/bin/su - cinux -c` 以 cinux 用户的身份 `exec /bin/vesper /dev/fb0 /dev/event0 /dev/event1`，三个参数的顺序是帧缓冲、键盘流、指点设备流，`/dev/event0` 与 `/dev/event1` 两条流的落座归内核的输入设备节点管，挑选的规则咱们在画布那页读过。
+桌面的出场要靠一个环境变量来请。CINUX_SESSION 的值不走内核的命令行，QEMU 通过 fw_cfg（客户机在运行中读宿主电脑配置的一条通道）的 `opt/cinux/init-env` 项把它递进来，内核只负责把这项有界的初始环境交给 `/sbin/init`（busybox 的 init，读的是 `/etc/inittab`），这套安排在 `scripts/checks/README.md` 里也记着一句。`inittab` 给它的行是 `::once:/bin/sh /etc/init.d/desktop`，sysinit 是 inittab 里排在最前的那类系统初始化条目，init 跑完了它，就来执行 desktop 的那一行。脚本认的条件只有一个，CINUX_SESSION 等于 gui 的时候，它经 `/bin/su - cinux -c` 以 cinux 用户的身份 `exec /bin/vesper /dev/fb0 /dev/event0 /dev/event1`，三个参数的顺序是帧缓冲、键盘流、指点设备流，`/dev/event0` 与 `/dev/event1` 两条流的落座归内核的输入设备节点管，挑选的规则咱们在画布那页读过。
 
-环境项缺省或者不是 gui 的时候，脚本就直接退出了，串口的登录照常，`inittab` 里 `console::respawn:/bin/su - cinux` 的那一行把文字会话扶起来，机器就停在命令行里了。这套排法是 Buildroot 开发卷的做法。教学卷 boot/ext2.img 那边就是另一套了，不分什么会话档，respawn 直拉桌面的一行，咱们在画布与窗口那一页见过它的讲法。二进制怎么静态链接、怎么坐进镜像的 `/bin/vesper`，这些咱们在画布那页“内核侧”一节的末尾读过，那里有一段构建的交代，这里就不重复了。vesper 自己还有一个宿主电脑上的 VM 冒烟通道，设备名走的是 Linux 的裸命名 `/dev/input/event*`，Cinux 镜像给的是 devfs（内核的设备文件层，设备以文件的样子坐在 /dev 底下）的 event0 与 event1，两种叫法接的都是同一个桌面，参数本来就是命令行传的。
+环境项缺省或者不是 gui 的时候，脚本就直接退出了，串口的登录照常，`inittab` 里 `console::respawn:/bin/su - cinux` 的那一行把文字会话扶起来，机器就停在命令行里了。这套排法是 lightroot 开发卷的做法。教学卷 boot/ext2.img 那边就是另一套了，不分什么会话档，respawn 直拉桌面的一行，咱们在画布与窗口那一页见过它的讲法。二进制怎么静态链接、怎么坐进镜像的 `/bin/vesper`，这些咱们在画布那页“内核侧”一节的末尾读过，那里有一段构建的交代，这里就不重复了。vesper 自己还有一个宿主电脑上的 VM 冒烟通道，设备名走的是 Linux 的裸命名 `/dev/input/event*`，Cinux 镜像给的是 devfs（内核的设备文件层，设备以文件的样子坐在 /dev 底下）的 event0 与 event1，两种叫法接的都是同一个桌面，参数本来就是命令行传的。
 
 ## 桌面本体：Desktop 控件
 
@@ -77,7 +77,7 @@ Launcher 的定义在 `third_party/vesper/src/ui/launcher/launcher.hpp`，咱们
 
 主循环一轮的节奏，咱们跟着代码读一遍：一轮 poll 三个描述符，键盘、指点设备、pty 的 master 端，超时的值是 15 毫秒，谁有货的就由谁叫醒桌面，全都安静的话这一轮就睡满了。醒来的活交给 visor 的 `run_dirty`，脏区重画的那一套咱们在画布那页读过，这里就不重复了。shell 有话的一轮再补一次 `pump`，把 shell 的输出灌进终端。键盘在 `fbdev_poll_event` 里排在指点设备的前面，注释说打字的一轮让键盘出，指针的话在它的节点里等下一轮。shell 退场之后的 master 端会永远挂着断开，处理的办法注释也写了：那个座位就从 poll 的名单里摘出去，负的描述符 poll 自己忽略，不然每一拍都会在同一个挂断上白白地醒。
 
-退出没有关闭的按钮可点，注释把原因说了：裸的帧缓冲上没有桌面能拥有的关闭钮，宿主电脑上的 Ctrl-C 也行。收场的安排两侧要分开说：vesper 自己的冒烟 VM 里，`build_initramfs.sh` 生成进 initramfs 的 `/init` 把桌面跑在 timeout 底下（timeout 的默认值是 20 秒，改 FBDEV_TIMEOUT 的值就能调），到点由 timeout 发 SIGTERM 收场（这个 /init 是内核用 rdinit=/init 启的冒烟脚本，与 Cinux 的 /sbin/init 不是同一个东西）。trace 的输出跟着 console=ttyS0 的串口走，宿主电脑上的 smoke.sh 把串口收进 serial.log，等的是 GUEST_RUN_DONE 一类的记号。Cinux 客机侧走的是 `::once` 的直拉，咱们把 overlay（rootfs 的覆盖层目录，路径在 `user/rootfs/buildroot/overlay/`）与 `init.d` 的脚本翻了个遍，找不到给桌面发 SIGTERM 的环节：桌面起来就一直跑，收场落在关机的时候，poweroff 之后由 BusyBox 的 init 结束用户进程，咱们对着 `user/rootfs/buildroot/README.md` 核过，关机的交代就在里面。想看桌面活着没有的话，咱们把 `VESPER_FBDEV_TRACE=1` 打开就行，它是裸通道上唯一的调试口，每个事件与每次 poll 的醒都打到 stderr，空闲的时候每 320 轮还会打一行心跳。
+退出没有关闭的按钮可点，注释把原因说了：裸的帧缓冲上没有桌面能拥有的关闭钮，宿主电脑上的 Ctrl-C 也行。收场的安排两侧要分开说：vesper 自己的冒烟 VM 里，`build_initramfs.sh` 生成进 initramfs 的 `/init` 把桌面跑在 timeout 底下（timeout 的默认值是 20 秒，改 FBDEV_TIMEOUT 的值就能调），到点由 timeout 发 SIGTERM 收场（这个 /init 是内核用 rdinit=/init 启的冒烟脚本，与 Cinux 的 /sbin/init 不是同一个东西）。trace 的输出跟着 console=ttyS0 的串口走，宿主电脑上的 smoke.sh 把串口收进 serial.log，等的是 GUEST_RUN_DONE 一类的记号。Cinux 客机侧走的是 `::once` 的直拉，咱们把 overlay（rootfs 的覆盖层目录，路径在 `user/rootfs/overlay/`）与 `init.d` 的脚本翻了个遍，找不到给桌面发 SIGTERM 的环节：桌面起来就一直跑，收场落在关机的时候，poweroff 之后由 BusyBox 的 init 结束用户进程。想看桌面活着没有的话，咱们把 `VESPER_FBDEV_TRACE=1` 打开就行，它是裸通道上唯一的调试口，每个事件与每次 poll 的醒都打到 stderr，空闲的时候每 320 轮还会打一行心跳。
 
 ## 源码位置
 
@@ -89,5 +89,5 @@ Launcher 的定义在 `third_party/vesper/src/ui/launcher/launcher.hpp`，咱们
 - `third_party/vesper/examples/fbdev_desktop.cpp` — Cinux 镜像里桌面的本体：装配、回调与主循环
 - `third_party/vesper/examples/compositor_desktop.cpp` — Launcher 注册表的使用处
 - `third_party/vesper/tests/ui/desktop_tests.cpp`、`third_party/vesper/tests/ui/icon_tests.cpp`、`third_party/vesper/tests/ui/launcher_tests.cpp` — 三层各自的单元测试
-- `user/rootfs/buildroot/overlay/etc/inittab`、`user/rootfs/buildroot/overlay/etc/init.d/desktop` — gui 会话的拉起
-- `user/rootfs/buildroot/README.md` — fw_cfg 传递 CINUX_SESSION 的说明
+- `user/rootfs/overlay/etc/inittab`、`user/rootfs/overlay/etc/init.d/desktop` — gui 会话的拉起
+- `scripts/checks/README.md` — run_gui 传递 GUI 初始环境的说明

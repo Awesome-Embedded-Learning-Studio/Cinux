@@ -27,8 +27,18 @@ cinux_export_qemu_args(qemu-command ${CINUX_QEMU_COMMAND})
 
 include("${CMAKE_CURRENT_LIST_DIR}/acceleration.cmake")
 
-set(CINUX_QEMU_ROOTFS "${CINUX_BUILDROOT_VOLUME}"
-    CACHE FILEPATH "Root filesystem used by every run target")
+# The run targets boot the development volume lightroot writes. Naming a
+# different CINUX_QEMU_ROOTFS selects a custom volume, which the card then
+# tracks as a plain input instead of building it.
+set(CINUX_QEMU_ROOTFS "${CINUX_LIGHTROOT_VOLUME}"
+    CACHE FILEPATH "Development volume used by every run target")
+set(CINUX_RUN_ROOTFS "${CINUX_LIGHTROOT_VOLUME}")
+set(_cinux_rootfs_target lightroot_rootfs)
+if(CINUX_QEMU_ROOTFS AND NOT CINUX_QEMU_ROOTFS STREQUAL CINUX_LIGHTROOT_VOLUME)
+    set(CINUX_RUN_ROOTFS "${CINUX_QEMU_ROOTFS}")
+    set(_cinux_rootfs_target "")
+endif()
+
 set(CINUX_QEMU_MEMORY 1024 CACHE STRING "QEMU runtime memory in MiB")
 option(CINUX_QEMU_NVME "Attach a scratch NVMe namespace" ON)
 if(CINUX_QEMU_NVME)

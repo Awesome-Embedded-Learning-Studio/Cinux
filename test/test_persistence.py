@@ -104,6 +104,10 @@ def build_project(guest, monitor, work):
         for index, command in enumerate(commands):
             guest.command(command + f'; echo BUILD{index}_$?', f'BUILD{index}')
         return
+    # /tmp is on the volume, so the previous cycle's status files survive the
+    # reboot. Drop them before the GUI run, or the poll below accepts a stale
+    # success and the binary is hashed before the new build has finished.
+    guest.command('rm -f /tmp/persistence-status /tmp/persistence-result; echo CLEAN_$?', 'CLEAN')
     monitor.run('mouse_move 48 124', 'mouse_button 1', 'mouse_button 0',
                 'mouse_button 1', 'mouse_button 0', pause=0.08)
     time.sleep(1)

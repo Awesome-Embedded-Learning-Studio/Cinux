@@ -1,1 +1,2 @@
 echo armv7-'shell-alive'
+echo ids:$(id -ru):$(id -u):$(id -rg):$(id -g)

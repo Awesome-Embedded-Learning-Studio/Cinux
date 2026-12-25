@@ -1,0 +1,63 @@
+# Cinux's own x86_64 profile for third_party/lightroot.
+# CMake fills the @CINUX_*@ paths at configure time, so every path here is
+# absolute and independent of the working directory lightroot runs in.
+# Recipes and toolchains come from the lightroot submodule; the skeleton,
+# hooks and this profile are Cinux's, so lightroot carries no Cinux layout.
+#
+# Isolated Cinux development volume only. Empty passwords and setuid BusyBox.
+[target]
+architecture = "x86_64"
+library_dirs = ["/usr/lib", "/lib", "/lib64"]
+
+[native]
+jobs = @CINUX_LIGHTROOT_JOBS@
+cache = "@CINUX_LIGHTROOT_CACHE@"
+
+# Local upstream archives are optional. A cache miss falls back to the recipe URL.
+[native.toolchain]
+recipe = "@CINUX_LIGHTROOT@/toolchains/bootlin/x86_64.toml"
+archive_dir = "@CINUX_SOURCE@/.cache/rootfs/toolchains/bootlin"
+
+[[native.packages]]
+recipe = "@CINUX_LIGHTROOT@/packages/busybox/package.toml"
+archive_dir = "@CINUX_SOURCE@/.cache/rootfs"
+config = "@CINUX_LIGHTROOT_BUSYBOX_CONFIG@"
+
+# The generator only writes to a private copy outside both input trees.
+[hooks.overlay]
+script = "@CINUX_LIGHTROOT_LANE@/hooks/overlay.py"
+interpreter = ["@CINUX_PYTHON_EXECUTABLE@", "-IB"]
+[hooks.overlay.inputs]
+CINUX_SOURCE = "@CINUX_SOURCE@"
+CINUX_BUILD = "@CINUX_BINARY_DIR@"
+CINUX_OVERLAY_GENERATOR = "@CINUX_OVERLAY_GENERATOR@"
+CINUX_OVERLAY_OUTPUT = "@CINUX_BINARY_DIR@/@CINUX_OVERLAY_OUTPUT@"
+
+# Merge the skeleton, SDK runtime, installed packages and development overlay in that order.
+[assemble]
+output = "@CINUX_LIGHTROOT_OUT@"
+layers = ["@CINUX_LIGHTROOT_LANE@/skeleton"]
+@CINUX_LIGHTROOT_LAYOUT@
+
+# Verify the archive before creating the development volume.
+required = [
+    "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/inittab", "/etc/profile",
+    "/etc/init.d/desktop", "/home/cinux/Cinux/CMakeLists.txt", "/usr/include/stdio.h",
+]
+static_programs = [
+    "/bin/busybox", "/sbin/init", "/bin/sh", "/bin/ash", "/bin/su", "/bin/echo", "/bin/vesper",
+]
+programs = [
+    "/usr/bin/gcc", "/usr/bin/g++", "/usr/bin/cmake", "/usr/bin/ninja", "/usr/bin/python3",
+]
+
+# Omit both of the following tables for tar only.
+[ext2]
+size_mib = 1536
+inodes = 65536
+block_size = 1024
+features = "none"
+
+[hooks.post_image]
+script = "@CINUX_LIGHTROOT_LANE@/hooks/sector.py"
+interpreter = ["@CINUX_PYTHON_EXECUTABLE@", "-IB"]

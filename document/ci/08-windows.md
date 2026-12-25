@@ -126,10 +126,10 @@ CINUX_BUILD_DIR=build-win CINUX_JOBS=8 bash scripts/windows/setup-wsl2.sh
 ### 4. 生成镜像
 
 ```bash
-cmake --build build --target boot_image ext2_img -j
+cmake --build build --target boot_image lightroot_rootfs -j
 ```
 
-第一次构建会下载固定版本的 Buildroot 并烤盘，视网速要等一会儿，之后走本地缓存。
+第一次构建会下载 Bootlin 工具链和 BusyBox 的归档并烤盘，视网速要等一会儿，之后走本地缓存。
 
 ### 5. 跑测试
 

@@ -12,7 +12,7 @@
 
 构建怎么起步，咱们从根 CMakeLists.txt 引用的 `cmake/arch/target.cmake` 看起。它在 `project()` 之前选好架构和工具链，把 cmake/platform 塞进了模块搜索路径。平台的声明也有自己的住处，家安在了 `cmake/platform/Platform/Cinux.cmake` 里，咱们打开一看，里头写的就只有一行 `include(Platform/Linux)`，引的是 CMake 自带的 Linux 平台模块，干的事就是把平台认成 Linux。门槛设置了两道，CMake 的下限是 3.20，`cmake/compilers/check.cmake` 要求 GCC 14 以上，达不到的话当场就是 FATAL_ERROR，咱们从报错文本里就能读出缘由，要求就写在了括号里，这个项目要的就是 C++23 freestanding 加严格警告，freestanding 指不带操作系统与完整标准库的编译环境。语言标准定在了 C++23，扩展是关着的，CMake 的模块扫描也关了，compile_commands.json 也导了出来，供 clang-tidy 一类的工具使用。python3 找不到的话配置就停了，因为后面的 kallsyms 与镜像拼装都要用它。并发也被压了一道，编译池给了 2 个并发（CINUX_COMPILE_JOBS），链接池只给了 1 个（CINUX_LINK_JOBS）。
 
-根文件末尾调用 `cinux_arch_targets()`。咱们看 `cmake/arch/x86_64.cmake`，它依次加入 base、user、kernel 和 boot，然后轮到了 rootfs.cmake 与 buildroot，再往后是 QEMU 的设备清单，test 目录挂了 EXCLUDE_FROM_ALL，这样就不拖累日常构建了，压轴的是 QEMU 的运行目标。
+根文件末尾调用 `cinux_arch_targets()`。咱们看 `cmake/arch/x86_64.cmake`，它依次加入 base、user、kernel 和 boot，然后轮到了 rootfs.cmake 与 lightroot，再往后是 QEMU 的设备清单，test 目录挂了 EXCLUDE_FROM_ALL，这样就不拖累日常构建了，压轴的是 QEMU 的运行目标。
 
 旗标的事归三张卡管，咱们链接了哪张卡，就享受哪张卡的旗标，打头的是警告卡，它的文件是 warning_standard.cmake，住在 cmake/compilers/ 的下面，造了接口库 cinux_warnings，从 -Wall 到 -Werror 的五样警告是全开的。boot 卡的文件是 boot_modes.cmake，一口气造了三个接口库，按位宽取了名，16 位的叫 cinux_boot16，32 位的叫 cinux_boot32，64 位的叫 cinux_boot64。共同的部分是 -Os 加一整套裸机的旗标，其中的 freestanding 摆在头一位，PIE 与栈保护是关着的，展开表与异常、RTTI 也一并关了，SIMD 寄存器同样收掉了（-mgeneral-regs-only），64 位那一档额外加了 -mno-red-zone。内核卡的文件是 kernel_modes.cmake，接口库的名字是 cinux_kernel_flags，基座定在了 -m64，Debug 配置走的是 -O0，其余配置走的是 -O2，ffreestanding 是当然的成员，栈保护开到了 strong 并用全局的守卫字，帧指针是留着的，-ftree-vectorize 也是开着的，红区同样收掉了。各目录的 CMakeLists 只管挑卡，旗标就不在别处重复出现了。
 
@@ -42,13 +42,13 @@ Linux 上还有一个默认就开的开关，名字落在了 CINUX_QEMU_SLIRP_WA
 
 这套参数的用处不止 CMake 一家，咱们自己写脚本起 QEMU 的话也吃现成的。qemu-command.txt 存的是命令，qemu-device-args.txt 存的是设备参数，run 目标要用的在 qemu-run-args.txt，GUI 目标 run_gui 要用的在 qemu-gui-args.txt，每个文件的格式是一行一个参数，落在了构建目录里，scripts/mcp/qemu_args.py 读的就是它们，所以脚本起的 QEMU 与 CMake 起的 QEMU 看到的是同一套参数，两条路就不会漂了。
 
-参数备齐了，cmake/qemu/run.cmake 用它们造了四个目标，全部走单盘形态：引导链和 rootfs 由 card_image 目标烤成同一个 img（build/boot/cinux.img），根分区从内核末尾向上对齐到 1 MiB 边界，分区表记录实际起点。盘占的是 AHCI 座，卷槽从命令行里消失了，默认卷是 build/boot/native-build.ext2，Buildroot 烤出来的 1536 MiB，盘里带着整份的源码，烤它的是 buildroot_volume 目标。run 与 run_debug 是串口档，参数原样用，显示不亮，串口接的是 stdio；run_debug 多了 -S -s 两个参数，机器冻在了复位处等调试器，可以用 gdb -q -x build/kernel.gdb 挂上来。run_gui 与 run_gui_debug 是窗口档，`cinux_qemu_devices` 按 GUI 配置生成设备参数，键盘改走 PS/2 了，tablet 是留着的，显示换成了 GTK 并开了 zoom-to-fit，再由 fw_cfg 给内核递上初始的环境，值定的是 CINUX_SESSION=gui；run_gui_debug 同样带上 -S -s。`card_image` 直接依赖卷文件。缺少默认卷时会构建它，指定了 `-DCINUX_QEMU_ROOTFS` 时则由咱们提供现成的卷。
+参数备齐了，cmake/qemu/run.cmake 用它们造了四个目标，全部走单盘形态：引导链和 rootfs 由 card_image 目标烤成同一个 img（build/boot/cinux.img），根分区从内核末尾向上对齐到 1 MiB 边界，分区表记录实际起点。盘占的是 AHCI 座，卷槽从命令行里消失了，默认卷是 build/boot/native-build.ext2，lightroot 烤出来的 1536 MiB，盘里带着整份的源码，烤它的是 lightroot_rootfs 目标。run 与 run_debug 是串口档，参数原样用，显示不亮，串口接的是 stdio；run_debug 多了 -S -s 两个参数，机器冻在了复位处等调试器，可以用 gdb -q -x build/kernel.gdb 挂上来。run_gui 与 run_gui_debug 是窗口档，`cinux_qemu_devices` 按 GUI 配置生成设备参数，键盘改走 PS/2 了，tablet 是留着的，显示换成了 GTK 并开了 zoom-to-fit，再由 fw_cfg 给内核递上初始的环境，值定的是 CINUX_SESSION=gui；run_gui_debug 同样带上 -S -s。`card_image` 直接依赖卷文件。缺少默认卷时会构建它，指定了 `-DCINUX_QEMU_ROOTFS` 时则由咱们提供现成的卷。
 
 ## 磁盘卷怎么烤
 
-磁盘侧的总装文件是 cmake/rootfs.cmake。生态卷换成了 Buildroot 开发卷，管它的是 buildroot_volume 目标，烤的是 build/boot/native-build.ext2，整条链的家在 user/rootfs/buildroot/README.md，咱们这里不重讲；它上层的 overlay 由 prepare.py 合树，宿主的工具链、vesper 的桌面、仓库的源码都叠在树上。test_kernel 用的夹具盘 ext2_ktest_img 还在这边，mke2fs -d 从 ktest-fixture 目录直接灌，规格是 16 MiB，给机内的测试当 scratch，怎么写都不心疼共享的夹具盘。
+磁盘侧的总装文件是 cmake/rootfs.cmake。开发卷由 lightroot 制作，管它的是 lightroot_rootfs 目标，烤的是 build/boot/native-build.ext2，整条链的家在 user/rootfs/lightroot/README.md，咱们这里不重讲。它上层的 overlay 由 prepare.py 合树，宿主的工具链、vesper 的桌面、仓库的源码都叠在树上。test_kernel 用的夹具盘 ext2_ktest_img 还在这边，mke2fs -d 从 ktest-fixture 目录直接灌，规格是 16 MiB，给机内的测试当 scratch，怎么写都不心疼共享的夹具盘。
 
-动态版的 busybox 费事得多，build-busybox-glibc.sh 管的就是这一摊。busybox 1.38.0 的压缩包带 SHA-256 校验，压缩包落在了 .cache/rootfs，缓存的位置由 CINUX_ROOTFS_CACHE 改，配置里关掉了静态，加上了 -fno-pie，动态链接器的路径指向 /lib64/ld-linux-x86-64.so.2，编出一份带 PT_INTERP 的动态 busybox。它还算了一份输入指纹，配置、脚本、源码树的逐文件哈希、libc 与编译器版本都在内，指纹没变的话就直接复用上次的产物，重跑构建就不用重编 1.38.0 了，咱们改一行配置的话指纹立刻跟着变，该重编的还是会重编。
+busybox 由 lightroot 交叉编译，配方的家在 third_party/lightroot/packages/busybox。busybox 1.38.0 的压缩包带 SHA-256 校验，压缩包落在了 .cache/rootfs，打的是 Buildroot 2026.08.1 那套 12 个补丁，用的是 Bootlin 工具链，配置是 user/rootfs/busybox.config，两种架构共用一份，里面开的是静态链接，旗标加上了 -fno-pie。
 
 自编译要用的工具链，由 build-toolchain-staging.sh 搬进了仓库，搬的东西咱们也点一遍。宿主的 GCC/G++ 闭包搬了家，新家安在了 build/toolchain-staging，用的是绝对路径。as、ld 跟动态链接器都来了，cc1、cc1plus、collect2 是编译器的内部程序，libstdc++、libm、libatomic 也搬了，SONAME 的符号链接一并补上，整套的 crt 对象与 libgcc 也在。头文件的清单靠 -H 收集，hello.c 与 hello.cpp 各跑了一遍，stdc-predef.h 也带上了。它把客人（guest 就是将来要跑在 QEMU 虚拟机里的那一侧，本文后面都这么叫）将来要重放的链接命令一行行写进了 hello.ldargs，从 Scrt1.o 到 crtn.o 的次序原样落纸，客人照着重放就能编出默认 PIE 的程序，冒烟的产物备了三样，hello.s 是其中的一个，execprobe 与 sendfileprobe 是另外的两个。指纹缓存在输出目录旁的 .meta 里，gcc 与 g++ 的版本或目标三元组对不上就当场拒绝了。链接脚本写的是宿主的多架构路径，树里要把这些路径连同客人的扁平搜索目录一起保住。
 
@@ -74,11 +74,11 @@ host 测试这层的家是 test/CMakeLists.txt，登记函数在 `cmake/test/hos
 
 单格的入口是 scripts/checks/ 下的 run-cell.sh，格（cell）就是一次 run-cell 跑下来的验收单元，参数收的是 suite、构建类型、模式与构建目录四样，suite 指的就是下面列出的四个验收范围。asan 格开的是 HOST_ASAN 加 LOCKDEP，tsan 格开的是 HOST_TSAN 加 LOCKDEP，ubsan 格开的是 UBSAN，checks 格开的是 UBSAN 加 LOCKDEP，Release 的 C 与 C++ 旗标都被按成了 -O2 -DNDEBUG，Debug 的内核走 -O0。配置完过 test-inventory.py 的清点，脚本的家在 scripts/checks/ 下，名字要跟 test/ctest-baseline.json 的底册对上，登记少了一个的话都不放行。native 格发现构建目录里已有开发盘的话就拒绝运行，日常的盘不能被它覆盖。凡要起 QEMU 的格都要求 /dev/kvm 可读可写。native 格把编译器 launcher 清空了，缘由记在了 scripts/checks/README.md 里，客人导出构建命令时要拿到真实的编译器命令，平时咱们想用 ccache 的话，挂进的通道是 CINUX_COMPILER_LAUNCHER。
 
-suite 的四个范围，咱们一格一格跑下来。host 格跑的是 test_host。kernel 格跑的是 test_host 与 test_kernel，boot_image 也顺带刷新了。ecosystem 格烤的是三样（`boot_image`、`ext2_img`、`qemu_disks`），随后连放了五段的实弹，生态扫描走的是 `test_station33_ecosystem.py`，工具链自检走的是 `test_station34_selfhost.py`，验的是 as、ld、GCC、G++ 的产物全是默认 PIE，外网 ping 走的是 `test_net_ping.py`，客人给的是双核，loopback 上的 TCP 走的是 `test_net_tcp.py`，GUI 实弹走的是 `test_station35_gui.py`，--keep 会保留截图的证据。native 格烤的是 buildroot_rootfs，随后的实弹按验证分头跑，build 的验证交给的脚本是 test_native_build.py，GUI 的交给 test_native_gui.py，persistence 的验证来两轮，两轮的脚本是同一个 test_persistence.py，第二轮带上了 --gui。
+suite 的四个范围，咱们一格一格跑下来。host 格跑的是 test_host。kernel 格跑的是 test_host 与 test_kernel，boot_image 也顺带刷新了。ecosystem 格烤的是 `test_guest` 一个目标，启动镜像、开发卷和测试程序都在它的依赖里，随后连放了五段的实弹，生态扫描走的是 `test_station33_ecosystem.py`，工具链自检走的是 `test_station34_selfhost.py`，验的是 as、ld、GCC、G++ 的产物全是默认 PIE，外网 ping 走的是 `test_net_ping.py`，客人给的是双核，loopback 上的 TCP 走的是 `test_net_tcp.py`，GUI 实弹走的是 `test_station35_gui.py`，--keep 会保留截图的证据。native 格烤的是 lightroot_rootfs，随后的实弹按验证分头跑，build 的验证交给的脚本是 test_native_build.py，GUI 的交给 test_native_gui.py，persistence 的验证来两轮，两轮的脚本是同一个 test_persistence.py，第二轮带上了 --gui。
 
 验收的入口是 acceptance.sh，家安在了 scripts/checks/，六格由它串成了一趟，default、asan、tsan、checks 是头里的四格，ecosystem 与 ecosystem-checks 补齐了尾，每格的内部遇错即停，六格走完了再统一汇总，设了 CINUX_CHECK_LOG_DIR 的话成功时也留全套日志。matrix.sh 是同一入口的另一种排法，家定在了 scripts/checks/，格子铺得比六格的密度更大，构建的隔离位置在 build-matrix，咱们想把矩阵挪个地方，改的就是 CINUX_MATRIX_DIR，kernel 格还会拿该格自己烤的镜像补跑一遍生态扫描。CI 的分工与排期 scripts/checks/README.md 记着，随 push 与 PR 跑的三项是 `host`、`kernel`、`ecosystem`，native 那个长任务只在手动触发时跑。
 
-scripts/checks 里的工具还有三件。setup-mke2fs.sh 的差事是装 mke2fs，源码的来处是 kernel.org，版本定的是 e2fsprogs 1.47.2，校验是 SHA-256 的，libarchive 也是开着的，装的位置是给定的前缀，末了拿 tar 实测了一把装盘，scripts/checks/README.md 解释了为什么不用发行版自带的 mke2fs，Ubuntu 24.04 的 1.47.0 只认目录输入，Buildroot 那套用户与组的元数据装盘走不通。test-inventory.py 前面说过了。net_decoupling.sh 是两行 grep 的边界检查，kernel/net 不许去 include 驱动与中断层的头，kernel/drivers/net 反手抱协议栈的头也不许，谁越了线谁就会被报出来。咱们往 kernel/net 与 kernel/drivers/net 里添代码的时候，头别伸错了边。
+scripts/checks 里的工具还有三件。setup-mke2fs.sh 的差事是装 mke2fs，源码的来处是 kernel.org，版本定的是 e2fsprogs 1.47.2，校验是 SHA-256 的，libarchive 也是开着的，装的位置是给定的前缀，末了拿 tar 实测了一把装盘，scripts/checks/README.md 解释了为什么不用发行版自带的 mke2fs，Ubuntu 24.04 的 1.47.0 只认目录输入，lightroot 那套用户与组的元数据装盘走不通。test-inventory.py 前面说过了。net_decoupling.sh 是两行 grep 的边界检查，kernel/net 不许去 include 驱动与中断层的头，kernel/drivers/net 反手抱协议栈的头也不许，谁越了线谁就会被报出来。咱们往 kernel/net 与 kernel/drivers/net 里添代码的时候，头别伸错了边。
 
 scripts/ 根下散着的一群 test_*.py 都是 QEMU 实弹的各家脚本。`test_gui_tab.py` 验的是桌面终端不抢焦点也能补全。`test_persistence.py` 在盘的副本上验的是 sync、机内的编译、关机再冷启后数据都在。`test_station35_gui.py` 自起 QEMU 的时候把 USB 的键盘与 tablet 都从设备表里摘掉了，桌面的事件节点走的是 PS/2，证据的存放点是 build/station35/，截图与 monitor 的 socket 都在。mcp/ 目录是它们的公共地基，qemu.py 起 QEMU 并通过 monitor 的 Unix socket 操作，frame.py 解析 P6 格式的截图。mcp 自己的 README 把 GDB 那套写得很全，gdb_server.py 通过 stdio 提供的是 MCP 工具，gdb.py 里的 Session 养着一台冻在复位的 QEMU 与一个常驻的 GDB/MI 会话，读寄存器不用每次重走 file 加 target remote 的仪式，协议的回归用 unittest 跑，跑的命令是 `python3 -m unittest discover -s scripts/mcp -p 'test_gdb*.py'`，真实 GDB 加 QEMU 的集成测试可选开，咱们想开的话设 CINUX_GDB_QEMU_TEST=1 就行。
 
@@ -106,10 +106,10 @@ gdb -q -x build/kernel.gdb
 # host 测试与机内测试
 cmake --build build --target test_host -j
 cmake --build build --target test_kernel -j
-# 重烤生态卷，机内测试与生态实弹用的就是它
-cmake --build build --target ext2_img -j
-# 日常开发盘，Buildroot 烤的 1536 MiB，显式重建会覆盖盘上的工作
-cmake --build build --target buildroot_volume -j
+# guest 实弹要用的启动镜像、开发卷和测试程序
+cmake --build build --target test_guest -j
+# 日常开发盘，lightroot 烤的 1536 MiB，显式重建会覆盖盘上的工作
+cmake --build build --target lightroot_rootfs -j
 # 完整验收，六格串行
 CINUX_CHECK_JOBS=4 bash scripts/checks/acceptance.sh
 # 本地完整矩阵
@@ -119,7 +119,7 @@ pnpm dev
 pnpm check:links
 ```
 
-开发卷上的工作要留着的话，你别去碰 buildroot_volume，run 与 run_gui 都会复用盘里已有的东西。
+开发卷上的工作要留着的话，你别去碰 lightroot_rootfs，run 与 run_gui 都会复用盘里已有的东西。
 
 ## 源码位置
 
@@ -131,9 +131,9 @@ pnpm check:links
 - `cmake/kernel/image_size_check.cmake` — 镜像头尺寸验收
 - `cmake/debug/kernel.gdb.in` — run_debug 的 GDB 脚本
 - `cmake/qemu/` — 设备清单，四个运行目标，scratch 盘，slirp 唤醒库，rootfs 检查
-- `cmake/rootfs.cmake` — ext2 生态卷，ktest 副本，自编译卷的总装
+- `cmake/rootfs.cmake` — 开发层的输入与 ktest 夹具盘的总装
 - `cmake/test/` — ktest 编目，机内判卷，镜像头用例
-- `scripts/build-busybox-glibc.sh`、`scripts/build-toolchain-staging.sh`、`scripts/build-vesper-desk.sh` — 磁盘与用户态的烤制
+- `scripts/build-toolchain-staging.sh`、`scripts/build-vesper-desk.sh` — 磁盘与用户态的烤制
 - `scripts/checks/` — acceptance，matrix，run-cell，test-inventory，net_decoupling，setup-mke2fs
 - `scripts/checks/README.md`、`scripts/tags.json` — 验收与 CI 的说明，标签词表
 - `scripts/test_*.py` — QEMU 实弹脚本

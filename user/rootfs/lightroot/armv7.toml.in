@@ -1,0 +1,54 @@
+# ARM guests use the cross-built desk and BusyBox, without x86 development tools.
+# Isolated development only: empty passwords and setuid BusyBox.
+[target]
+architecture = "arm"
+
+[native]
+jobs = @CINUX_LIGHTROOT_JOBS@
+cache = "@CINUX_LIGHTROOT_CACHE@"
+
+[native.toolchain]
+recipe = "@CINUX_LIGHTROOT@/toolchains/bootlin/armv7-eabihf.toml"
+archive_dir = "@CINUX_SOURCE@/.cache/rootfs/toolchains/bootlin"
+
+[[native.packages]]
+recipe = "@CINUX_LIGHTROOT@/packages/busybox/package.toml"
+archive_dir = "@CINUX_SOURCE@/.cache/rootfs"
+config = "@CINUX_LIGHTROOT_BUSYBOX_CONFIG@"
+
+[hooks.overlay]
+script = "@CINUX_LIGHTROOT_LANE@/hooks/overlay.py"
+interpreter = ["@CINUX_PYTHON_EXECUTABLE@", "-IB"]
+[hooks.overlay.inputs]
+CINUX_SOURCE = "@CINUX_SOURCE@"
+CINUX_BUILD = "@CINUX_BINARY_DIR@"
+CINUX_OVERLAY_GENERATOR = "@CINUX_OVERLAY_GENERATOR@"
+CINUX_OVERLAY_OUTPUT = "@CINUX_BINARY_DIR@/@CINUX_OVERLAY_OUTPUT@"
+
+# Merge the skeleton, SDK runtime, installed packages and development overlay in that order.
+[assemble]
+output = "@CINUX_LIGHTROOT_OUT@"
+layers = ["@CINUX_LIGHTROOT_LANE@/skeleton"]
+@CINUX_LIGHTROOT_LAYOUT@
+
+# Verify the archive before creating the development volume.
+required = [
+    "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/inittab", "/etc/profile",
+    "/etc/init.d/desktop", "/etc/motd", "/etc/zh.txt", "/etc/zh_ascii.txt",
+    "/home/cinux/Cinux/CMakeLists.txt",
+]
+static_programs = [
+    "/bin/busybox", "/sbin/init", "/bin/sh", "/bin/su", "/bin/vesper",
+]
+# No `programs`: the armv7 volume carries no dynamically linked guest tools.
+
+# The partition size comes from scripts/create/meta/cinux-sdcard-armv7.json.
+[ext2]
+size_mib = @CINUX_LIGHTROOT_PARTITION_MIB@
+inodes = 65536
+block_size = 1024
+features = "none"
+
+[hooks.post_image]
+script = "@CINUX_LIGHTROOT_LANE@/hooks/sector.py"
+interpreter = ["@CINUX_PYTHON_EXECUTABLE@", "-IB"]

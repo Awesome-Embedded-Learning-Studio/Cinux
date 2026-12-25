@@ -79,12 +79,12 @@ jobs:
         run: |
           sudo apt-get install -y -q gdb || { sudo apt-get update -q && sudo apt-get install -y -q gdb; }
           if [ ! -f build-ci/boot/cinux-boot.img ]; then
-            cmake --build build-ci --parallel 2 --target boot_image eco_img qemu_disks
+            cmake --build build-ci --parallel 2 --target boot_image lightroot_rootfs qemu_disks
           fi
           kelf=$(find build-ci -maxdepth 2 -type f -name cinux_kernel | head -1)
           echo "kernel elf: ${kelf:-none}"
           mapfile -t qemu_command < build-ci/qemu-command.txt
-          "${qemu_command[@]}" $(tr '\n' ' ' < build-ci/qemu-eco-args.txt) \
+          "${qemu_command[@]}" $(tr '\n' ' ' < build-ci/qemu-device-args.txt) \
             -snapshot -drive format=raw,file=build-ci/boot/cinux-boot.img \
             -serial file:build-ci/autopsy-serial.log -monitor none \
             -gdb tcp::1234 &

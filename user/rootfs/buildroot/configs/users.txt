@@ -1,1 +1,0 @@
-cinux 1000 cinux 1000 - /home/cinux /bin/sh - Cinux developer

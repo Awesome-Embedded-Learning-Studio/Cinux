@@ -19,7 +19,7 @@ runs:
         sudo apt-get install -y gcc-14 g++-14 gcc-14-multilib g++-14-multilib \
           ccache cmake ninja-build make binutils libc6-dev python3 curl bzip2 xz-utils \
           qemu-system-x86 e2fsprogs file bc bison flex rsync cpio unzip iputils-ping \
-          libncurses-dev libssl-dev libarchive-dev pkg-config
+          libncurses-dev libssl-dev libarchive-dev libcurl4-openssl-dev libelf-dev pkg-config
 
     - name: Select matching compiler tools
       shell: bash
@@ -49,7 +49,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: .cache/rootfs
-        key: rootfs-v2-${{ runner.os }}-${{ hashFiles('scripts/create/build-busybox-glibc.sh', 'user/rootfs/buildroot/source.json', 'user/rootfs/buildroot/configs/**') }}
+        key: rootfs-v3-${{ runner.os }}-${{ hashFiles('user/rootfs/lightroot/**', 'user/rootfs/busybox.config', 'scripts/create/build-toolchain-staging.sh', 'scripts/create/build-vesper-desk.sh') }}
 
     - name: Check KVM access
       if: inputs.kvm == 'true'

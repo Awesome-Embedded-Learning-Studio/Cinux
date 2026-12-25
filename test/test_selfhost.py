@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Boots the self-host volume and checks as/ld, GCC and G++ products.
+# Boots a copy of the development volume with a root shell and checks the
+# toolchain it carries: as/ld, GCC and G++ products.
 # Every run validates its own output, all products must be default PIE,
 # and any unserved syscall fails the complete C/C++ compilation round.
 import argparse
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from guest_volume import Fixture
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "mcp"))
 from qemu_args import device_args, qemu_command
 
@@ -18,6 +21,7 @@ from qemu_args import device_args, qemu_command
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", default="build/boot/cinux-boot.img")
+    parser.add_argument("--volume", help="development volume to copy (default: boot/native-build.ext2)")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
     build = pathlib.Path(args.image).resolve().parent.parent
@@ -32,8 +36,11 @@ def main():
         raise RuntimeError(f"GCC_LIB_DIR not found in {manifest}")
     link = "ld @/hello.ldargs"
     log = build / "selfhost.serial.log"
+    fixture = Fixture(args.image, args.volume)
+    fixture.root_shell()
     process = subprocess.Popen(
-        [*qemu_command(args.image), *device_args(args.image, "qemu-eco-args.txt"), "-snapshot",
+        [*qemu_command(args.image), *device_args(args.image, "qemu-device-args.txt", fixture.volume),
+         "-snapshot",
          "-drive", f"format=raw,file={args.image}", "-serial", "stdio", "-monitor", "none"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
@@ -112,6 +119,7 @@ def main():
         process.terminate()
         process.wait(timeout=5)
         log.write_bytes(transcript)
+        fixture.close()
 
 
 if __name__ == "__main__":

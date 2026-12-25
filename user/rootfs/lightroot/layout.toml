@@ -1,0 +1,93 @@
+directories = [
+    "/dev/input", "/dev/net", "/dev/pts", "/dev/shm", "/etc/profile.d",
+    "/media", "/mnt", "/opt", "/proc", "/root", "/run/lock", "/sys", "/tmp",
+    "/usr/share", "/var/lib",
+]
+
+# Link targets are relative to the guest directory containing the link.
+links."/dev/fd" = "../proc/self/fd"
+links."/dev/stdin" = "../proc/self/fd/0"
+links."/dev/stdout" = "../proc/self/fd/1"
+links."/dev/stderr" = "../proc/self/fd/2"
+links."/dev/log" = "../tmp/log"
+links."/etc/mtab" = "../proc/self/mounts"
+links."/var/cache" = "../tmp"
+links."/var/log" = "../tmp"
+links."/var/spool" = "../tmp"
+links."/var/tmp" = "../tmp"
+links."/var/lib/misc" = "../../tmp"
+links."/var/run" = "../run"
+links."/var/lock" = "../run/lock"
+
+# Device ranges append start..start+count-1 to path. Step affects minor numbers only.
+devices = [
+    { path = "/dev/console", type = "char", major = 5, minor = 1, mode = 0o666 },
+    { path = "/dev/fb", type = "char", major = 29, minor = 0, mode = 0o640, gid = 5, start = 0, count = 4 },
+    { path = "/dev/hda", type = "block", major = 3, minor = 0, mode = 0o640 },
+    { path = "/dev/hda", type = "block", major = 3, minor = 1, mode = 0o640, start = 1, count = 15 },
+    { path = "/dev/hdb", type = "block", major = 3, minor = 64, mode = 0o640 },
+    { path = "/dev/hdb", type = "block", major = 3, minor = 65, mode = 0o640, start = 1, count = 15 },
+    { path = "/dev/hvc", type = "char", major = 229, minor = 0, mode = 0o640, start = 0, count = 4 },
+    { path = "/dev/i2c-", type = "char", major = 89, minor = 0, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/input/event", type = "char", major = 13, minor = 64, mode = 0o660, start = 0, count = 4 },
+    { path = "/dev/input/mice", type = "char", major = 13, minor = 63, mode = 0o640 },
+    { path = "/dev/input/mouse", type = "char", major = 13, minor = 32, mode = 0o660, start = 0, count = 4 },
+    { path = "/dev/kmem", type = "char", major = 1, minor = 2, mode = 0o640 },
+    { path = "/dev/loop", type = "block", major = 7, minor = 0, mode = 0o640, start = 0, count = 2 },
+    { path = "/dev/mem", type = "char", major = 1, minor = 1, mode = 0o640 },
+    { path = "/dev/mtd", type = "char", major = 90, minor = 0, mode = 0o640, start = 0, count = 4, step = 2 },
+    { path = "/dev/mtdblock", type = "block", major = 31, minor = 0, mode = 0o640, start = 0, count = 4 },
+    { path = "/dev/net/tun", type = "char", major = 10, minor = 200, mode = 0o660 },
+    { path = "/dev/null", type = "char", major = 1, minor = 3, mode = 0o666 },
+    { path = "/dev/psaux", type = "char", major = 10, minor = 1, mode = 0o666 },
+    { path = "/dev/ptmx", type = "char", major = 5, minor = 2, mode = 0o666 },
+    { path = "/dev/ptyp", type = "char", major = 2, minor = 0, mode = 0o666, start = 0, count = 10 },
+    { path = "/dev/ram", type = "block", major = 1, minor = 1, mode = 0o640 },
+    { path = "/dev/ram", type = "block", major = 1, minor = 0, mode = 0o640, start = 0, count = 4 },
+    { path = "/dev/random", type = "char", major = 1, minor = 8, mode = 0o666 },
+    { path = "/dev/rtc", type = "char", major = 10, minor = 135, mode = 0o640 },
+    { path = "/dev/sda", type = "block", major = 8, minor = 0, mode = 0o640 },
+    { path = "/dev/sda", type = "block", major = 8, minor = 1, mode = 0o640, start = 1, count = 15 },
+    { path = "/dev/sdb", type = "block", major = 8, minor = 16, mode = 0o640 },
+    { path = "/dev/sdb", type = "block", major = 8, minor = 17, mode = 0o640, start = 1, count = 15 },
+    { path = "/dev/tty", type = "char", major = 4, minor = 0, mode = 0o666, start = 0, count = 8 },
+    { path = "/dev/tty", type = "char", major = 5, minor = 0, mode = 0o666 },
+    { path = "/dev/ttyAM", type = "char", major = 204, minor = 16, mode = 0o666, start = 0, count = 3 },
+    { path = "/dev/ttyAMA", type = "char", major = 204, minor = 64, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttyBF", type = "char", major = 204, minor = 64, mode = 0o666, start = 0, count = 2 },
+    { path = "/dev/ttyCPM", type = "char", major = 204, minor = 46, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttyP", type = "char", major = 57, minor = 0, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttyPSC", type = "char", major = 204, minor = 148, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttyS", type = "char", major = 4, minor = 64, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttySAC", type = "char", major = 204, minor = 64, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttySC", type = "char", major = 204, minor = 8, mode = 0o666, start = 0, count = 8 },
+    { path = "/dev/ttyUL", type = "char", major = 204, minor = 187, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttymxc", type = "char", major = 207, minor = 16, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/ttyp", type = "char", major = 3, minor = 0, mode = 0o666, start = 0, count = 10 },
+    { path = "/dev/uba", type = "block", major = 180, minor = 0, mode = 0o640 },
+    { path = "/dev/uba", type = "block", major = 180, minor = 1, mode = 0o640, start = 1, count = 6 },
+    { path = "/dev/ubb", type = "block", major = 180, minor = 8, mode = 0o640 },
+    { path = "/dev/ubb", type = "block", major = 180, minor = 65, mode = 0o640, start = 1, count = 6 },
+    { path = "/dev/urandom", type = "char", major = 1, minor = 9, mode = 0o666 },
+    { path = "/dev/video", type = "char", major = 81, minor = 0, mode = 0o666, start = 0, count = 4 },
+    { path = "/dev/zero", type = "char", major = 1, minor = 5, mode = 0o666 },
+]
+
+# Apply ownership and modes to the merged tree, not to the source directories.
+permissions = [
+    { path = "/bin/busybox", mode = 0o4755 },
+    { path = "/root", mode = 0o700 },
+    { path = "/tmp", mode = 0o1777 },
+    { path = "/home/cinux", uid = 1000, gid = 1000, recursive = true },
+    { path = "/home/cinux", mode = 0o755 },
+    { path = "/etc/shadow", mode = 0o600 },
+    { path = "/etc/group", mode = 0o644 },
+    { path = "/etc/hostname", mode = 0o644 },
+    { path = "/etc/hosts", mode = 0o644 },
+    { path = "/etc/issue", mode = 0o644 },
+    { path = "/etc/nsswitch.conf", mode = 0o644 },
+    { path = "/etc/passwd", mode = 0o644 },
+    { path = "/etc/protocols", mode = 0o644 },
+    { path = "/etc/services", mode = 0o644 },
+    { path = "/etc/shells", mode = 0o644 },
+]

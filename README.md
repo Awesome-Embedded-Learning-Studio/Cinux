@@ -49,7 +49,7 @@ cmake -B build -S .
 cmake --build build --target run -j
 ```
 
-串口里滚完开机日志就是 shell。想要 QEMU 窗口里亮起 Vesper 桌面，把 `run` 换成 `run_gui`。第一次构建会联网下载固定版本的 Buildroot，烤一张 1.5 GiB 的开发盘，视网速可能要等一会儿；之后全部走本地缓存复用。
+串口里滚完开机日志就是 shell。想要 QEMU 窗口里亮起 Vesper 桌面，把 `run` 换成 `run_gui`。第一次构建会联网下载 Bootlin 工具链和 BusyBox 的归档，由 lightroot 烤一张 1.5 GiB 的开发盘，视网速可能要等一会儿；之后全部走本地缓存复用。
 
 所有启动目标都走单盘形态：引导链和 rootfs 烤成同一个 img（`build/boot/cinux.img`），内核开机自己认 MBR 分区，对真机 dd 就是成品。要停在复位处用 GDB 单步跟内核，就用 `run_debug`（串口）或 `run_gui_debug`（窗口）。
 
@@ -86,7 +86,7 @@ cmake -B build -S . -DCINUX_ARCHITECTURE=armv7 -DCINUX_ARM_ROOTFS=/path/to/your.
 cmake --build build --target test_host -j$(nproc)
 ```
 
-要跑完整系统（QEMU 引导加 Buildroot 开发盘），按发行版装一套。
+要跑完整系统（QEMU 引导加 lightroot 开发盘），按发行版装一套。
 
 Ubuntu / Debian：
 
@@ -95,7 +95,7 @@ sudo apt-get install -y gcc-14 g++-14 gcc-14-multilib g++-14-multilib \
   ccache cmake ninja-build make binutils libc6-dev python3 curl bzip2 xz-utils \
   wget perl patch \
   qemu-system-x86 e2fsprogs file bc bison flex rsync cpio unzip \
-  libncurses-dev libssl-dev libarchive-dev pkg-config
+  libncurses-dev libssl-dev libarchive-dev libcurl4-openssl-dev libelf-dev pkg-config
 ```
 
 Arch：
@@ -103,7 +103,7 @@ Arch：
 ```bash
 sudo pacman -S --needed base-devel wget unzip bc \
   cmake ninja qemu-system-x86 qemu-ui-gtk e2fsprogs file bison flex \
-  rsync cpio ncurses libarchive openssl pkgconf
+  rsync cpio ncurses libarchive openssl libelf curl pkgconf
 ```
 
 ## 许可证

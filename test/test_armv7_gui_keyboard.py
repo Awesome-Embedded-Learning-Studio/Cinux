@@ -72,6 +72,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=Path("build-armv7"))
     parser.add_argument("--qemu", default="qemu-system-arm")
+    parser.add_argument("--rootfs", type=Path, help="card image (default: boot/native-build.ext2)")
     args = parser.parse_args()
     build = args.build.resolve()
     log = build / "armv7-gui-keyboard.serial.log"
@@ -79,13 +80,13 @@ def main():
     after = build / "armv7-gui-keyboard-after.ppm"
     with tempfile.TemporaryDirectory(prefix="cinux-gui-keys-") as temporary:
         temporary = Path(temporary)
-        image = build / "boot" / "native-build.ext2"
+        image = (args.rootfs or build / "boot" / "native-build.ext2").resolve()
         with log.open("wb") as serial:
             process = subprocess.Popen([
                 args.qemu, "-accel", "tcg", "-M", "mcimx6ul-evk",
                 "-kernel", str(build / "kernel/arch/armv7/arm.elf"),
                 "-device", f"loader,file={build / 'armv7-init-gui.dtb'},addr=0x81000000,force-raw=on",
-                # snapshot=on: /scratch writes stay in this session's
+                # snapshot=on: /tmp/scratch writes stay in this session's
                 # overlay, so parallel boots share the card read-only.
                 "-drive", f"if=sd,format=raw,file={image},snapshot=on",
                 "-display", "none", "-serial", f"file:{log}", "-monitor", "none",
@@ -115,14 +116,15 @@ def main():
                 qmp.press("left")
                 qmp.text("4")
                 qmp.press("right")
-                qmp.text(" > /scratch\n")
+                # The cinux user can write /tmp, not the root directory.
+                qmp.text(" > /tmp/scratch\n")
                 time.sleep(0.5)
-                qmp.text("cat /scratch\n")
+                qmp.text("cat /tmp/scratch\n")
                 time.sleep(1)
                 qmp.call("screendump", filename=str(after))
                 # Read back through the shell to serial output as an exact
                 # witness; the guest's write-back cache need not be flushed.
-                qmp.text("cat /scratch > /dev/console\n")
+                qmp.text("cat /tmp/scratch > /dev/console\n")
                 deadline = time.monotonic() + 5
                 while b"GuiKey42\n" not in log.read_bytes().replace(b"\r", b""):
                     if time.monotonic() > deadline:
@@ -135,7 +137,7 @@ def main():
                     process.terminate()
                     process.wait(timeout=10)
 
-        if b"echo Gui" in log.read_bytes() or b"cat /scratch" in log.read_bytes():
+        if b"echo Gui" in log.read_bytes() or b"cat /tmp/scratch" in log.read_bytes():
             raise RuntimeError("grabbed GUI keyboard leaked characters to the console shell")
         old = before.read_bytes().split(b"\n", 3)[3]
         new = after.read_bytes().split(b"\n", 3)[3]

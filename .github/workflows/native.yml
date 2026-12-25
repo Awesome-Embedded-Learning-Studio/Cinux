@@ -31,7 +31,7 @@ jobs:
         with:
           kvm: 'true'
           cache-key: native-${{ matrix.checks }}
-      - name: Prepare tar-capable mke2fs for the native Buildroot volume
+      - name: Prepare tar-capable mke2fs for the native development volume
         run: |
           bash scripts/checks/setup-mke2fs.sh "$RUNNER_TEMP/cinux-e2fsprogs"
           echo "$RUNNER_TEMP/cinux-e2fsprogs/sbin" >> "$GITHUB_PATH"

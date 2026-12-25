@@ -40,9 +40,12 @@ foreach(program IN ITEMS shell hello mapper sigdemo sigcatch nxdemo efaulter
         OUTPUT_NAME "${program}.elf")
 endforeach()
 
-add_executable(user_ecotest rootfs/busybox/ecotest.c)
+add_executable(user_ecotest rootfs/ecotest.c)
 target_compile_options(user_ecotest PRIVATE -std=gnu17 -O2 -Wall -Wextra -Werror -fno-pie)
-target_link_options(user_ecotest PRIVATE -no-pie -Wl,-rpath,/lib
+# No runpath: the development volume keeps the cross toolchain's glibc in
+# /lib, and the guest loader must resolve the host libc the way every
+# gcc-built guest program does.
+target_link_options(user_ecotest PRIVATE -no-pie
     -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2)
 set_target_properties(user_ecotest PROPERTIES OUTPUT_NAME ecotest
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/glibc)

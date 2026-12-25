@@ -20,7 +20,7 @@ class Guest:
                  gui=False, qmp=None):
         subprocess.run(['cmake', '--build', str(image.parent.parent), '--target', 'qemu_disks'],
                        check=True, stdout=subprocess.DEVNULL)
-        devices = device_args(image, 'qemu-gui-args.txt' if gui else 'qemu-device-args.txt')
+        devices = device_args(image, 'qemu-gui-args.txt' if gui else 'qemu-device-args.txt', volume)
         if gui:
             for index, argument in enumerate(devices):
                 if argument == '-display':
@@ -32,9 +32,6 @@ class Guest:
                        if not (word.startswith(('usb-kbd', 'usb-tablet'))
                                or (word == '-device' and index + 1 < len(devices)
                                    and devices[index + 1].startswith(('usb-kbd', 'usb-tablet'))))]
-        for index, argument in enumerate(devices):
-            if argument.startswith("format=raw,file=") and argument.endswith(",if=none,id=spare"):
-                devices[index] = f"format=raw,file={volume},if=none,id=spare"
         self.log = log
         self.timeout = timeout
         self.transcript = bytearray()
@@ -83,4 +80,3 @@ class Guest:
                 self.process.kill()
                 self.process.wait()
         self.log.write_bytes(self.transcript)
-

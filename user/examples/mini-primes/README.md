@@ -42,4 +42,4 @@ cmake --build build-make -j
 ./build-make/mini-primes 30
 ```
 
-示例有自己的 CMake 入口，不加入 Cinux 内核的默认构建图。源码随 Buildroot 的开发 overlay 一起打包；宿主更新示例后，已有开发盘需单独同步文件，日常启动仍会保留盘内工作。
+示例有自己的 CMake 入口，不加入 Cinux 内核的默认构建图。源码随开发层一起打包进开发卷；宿主更新示例后，已有开发盘需单独同步文件，日常启动仍会保留盘内工作。

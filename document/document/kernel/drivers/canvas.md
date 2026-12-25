@@ -96,7 +96,7 @@ const DeviceOps kFbOps{
 
 vesper 那一侧的 `FbdevDevice::open` 拿着节点走完全套，咱们跟着它进门：它开了描述符，两份几何的问话挨个来一遍，bpp 不是 32 的时候它就关掉返回假，两份都齐了才 mmap 一整段 smem_len 的显存。`blit` 把一段 XRGB8888 的区域按行 `memcpy` 进显存，双方的行距各认各的，出界的部分悄悄裁掉。`expand` 走的是单色的路，画布位里的 0 与 1 经 visor 的 cinux 绑定（visor 对接 Cinux 内核侧的适配层）扩成调用者选定的两个颜色字，单色位拼接的公式两边读的是同一处。今天的桌面是彩色的，主题的暮金与暖纸全靠 blit 一个字一个字地对上。名字的层次咱们分一下：暮金与暖纸说的是桌面主题的配色，墨色与纸色说的是内核控制台的白字黑底。单色的扩位留给 1bpp 的画布，两条路共用的是同一个帧。
 
-这一套怎么跑起来的事咱们也交代一句。把 fbdev_desktop 静态链接成单个可执行的活归 `scripts/build-vesper-desk.sh`，构建的时候指明 `VESPER_BACKEND=fbdev`。`scripts/create_ext2_disk.sh` 把产物装进镜像的 /bin/vesper，拉起的排法分卷：Buildroot 开发卷走 inittab 里 `::once:/bin/sh /etc/init.d/desktop` 的一行，overlay 的 init.d/desktop 脚本在 CINUX_SESSION 等于 gui 的时候，就 su 到 cinux 的名下把同一个二进制拉起来。教学卷那边不分什么会话档，inittab 里是 respawn 直拉的一行。命令行写的是 `/bin/vesper /dev/fb0 /dev/event0 /dev/event1`。event0 与 event1 是 `kernel/fs/devfs/input_node.cpp` 落座的两条输入流，从号 64 的 event0 坐的是键盘，从号 65 的 event1 坐的是指点设备，挑的依据在 `kernel/fs/file_world.cpp` 的接线里：event1 的座位只在数位板与 PS/2 鼠标之间挑，数位板在场的时候就是它，不在场的就是 PS/2 鼠标。USB 键盘走的是自己的取键路，事件流的座位上没有它。
+这一套怎么跑起来的事咱们也交代一句。把 fbdev_desktop 静态链接成单个可执行的活归 `scripts/build-vesper-desk.sh`，构建的时候指明 `VESPER_BACKEND=fbdev`。`scripts/create_ext2_disk.sh` 把产物装进镜像的 /bin/vesper，拉起的排法分卷：lightroot 开发卷走 inittab 里 `::once:/bin/sh /etc/init.d/desktop` 的一行，overlay 的 init.d/desktop 脚本在 CINUX_SESSION 等于 gui 的时候，就 su 到 cinux 的名下把同一个二进制拉起来。教学卷那边不分什么会话档，inittab 里是 respawn 直拉的一行。命令行写的是 `/bin/vesper /dev/fb0 /dev/event0 /dev/event1`。event0 与 event1 是 `kernel/fs/devfs/input_node.cpp` 落座的两条输入流，从号 64 的 event0 坐的是键盘，从号 65 的 event1 坐的是指点设备，挑的依据在 `kernel/fs/file_world.cpp` 的接线里：event1 的座位只在数位板与 PS/2 鼠标之间挑，数位板在场的时候就是它，不在场的就是 PS/2 鼠标。USB 键盘走的是自己的取键路，事件流的座位上没有它。
 
 ## 设计取舍
 
@@ -121,4 +121,4 @@ vesper 那一侧的 `FbdevDevice::open` 拿着节点走完全套，咱们跟着�
 - `kernel/fs/file_world.cpp` — 设备落座的调用处
 - `kernel/fs/devfs/input_node.cpp` — event0 与 event1 两条输入流
 - `scripts/build-vesper-desk.sh`、`scripts/create_ext2_disk.sh` — 静态桌面的构建与 /bin/vesper 落座
-- `user/rootfs/buildroot/overlay/etc/init.d/desktop` — gui 会话的拉起脚本
+- `user/rootfs/overlay/etc/init.d/desktop` — gui 会话的拉起脚本
