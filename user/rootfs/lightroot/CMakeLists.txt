@@ -125,6 +125,33 @@ if(CINUX_ARCHITECTURE STREQUAL "armv7")
 else()
     set(_overlay_files "${CINUX_TOOLCHAIN_STAGING}/hello.s" "${CINUX_VESPER_DESK}")
     set(CINUX_LIGHTROOT_PARTITION "${CINUX_LIGHTROOT_VOLUME}")
+    # The development layer seats the host's shared libraries at their host
+    # paths, and the validator searches every directory they land in. Debian
+    # style hosts keep them in a multiarch directory named after the
+    # compiler's target; elsewhere that directory does not exist and the
+    # validator simply finds nothing there.
+    set(CINUX_LIBRARY_DIRS "/usr/lib" "/lib" "/lib64")
+    if(DEFINED ENV{CINUX_GCC_BIN})
+        set(_host_gcc "$ENV{CINUX_GCC_BIN}")
+    else()
+        set(_host_gcc gcc)
+    endif()
+    execute_process(COMMAND "${_host_gcc}" -dumpmachine
+        OUTPUT_VARIABLE _host_triplet OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_host_triplet)
+        list(APPEND CINUX_LIBRARY_DIRS "/lib/${_host_triplet}" "/usr/lib/${_host_triplet}")
+    endif()
+    execute_process(COMMAND "${_host_gcc}" -print-file-name=libgcc_s.so.1
+        OUTPUT_VARIABLE _host_libgcc OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(IS_ABSOLUTE "${_host_libgcc}")
+        get_filename_component(_gcc_lib_real "${_host_libgcc}" REALPATH)
+        get_filename_component(_gcc_lib_dir "${_gcc_lib_real}" DIRECTORY)
+        list(APPEND CINUX_LIBRARY_DIRS "${_gcc_lib_dir}")
+    endif()
+    list(REMOVE_DUPLICATES CINUX_LIBRARY_DIRS)
+    list(TRANSFORM CINUX_LIBRARY_DIRS PREPEND "\"")
+    list(TRANSFORM CINUX_LIBRARY_DIRS APPEND "\"")
+    string(JOIN ", " CINUX_LIBRARY_DIRS_TOML ${CINUX_LIBRARY_DIRS})
 endif()
 
 # Cinux-side files the overlay generator reads. The boot config it merges is

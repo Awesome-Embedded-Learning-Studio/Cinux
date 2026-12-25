@@ -7,7 +7,8 @@
 # Isolated Cinux development volume only. Empty passwords and setuid BusyBox.
 [target]
 architecture = "x86_64"
-library_dirs = ["/usr/lib", "/lib", "/lib64"]
+# Filled by CMake: the host's library directories, multiarch ones included.
+library_dirs = [@CINUX_LIBRARY_DIRS_TOML@]
 
 [native]
 jobs = @CINUX_LIGHTROOT_JOBS@
