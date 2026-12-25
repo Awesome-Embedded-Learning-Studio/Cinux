@@ -57,19 +57,18 @@ case "$suite" in
         cmake --build "$build_dir" --parallel "$check_jobs" --target test_host
         ;;
     kernel)
-        cmake --build "$build_dir" --parallel "$check_jobs" --target test_host test_kernel boot_image lightroot_rootfs qemu_disks
-        # The production kernel boots under every instrumentation mode:
-        # one guest check on the development volume, straight through ctest.
-        ctest --test-dir "$build_dir" -R '^guest_ecosystem$' --output-on-failure
+        # test_guest also builds the probes injected into the volume copy.
+        cmake --build "$build_dir" --parallel "$check_jobs" --target test_host test_kernel test_guest
+        ctest --test-dir "$build_dir" -R '^guest_ecosystem$' --no-tests=error --output-on-failure
         ;;
     ecosystem)
         cmake --build "$build_dir" --parallel "$check_jobs" --target test_guest
         # Every guest boot rides -snapshot or a private volume copy, so the
         # whole lane runs as one parallel ctest sweep.
-        ctest --test-dir "$build_dir" -R '^guest_' -j "$check_jobs" --output-on-failure
+        ctest --test-dir "$build_dir" -R '^guest_' -j "$check_jobs" --no-tests=error --output-on-failure
         ;;
     native)
-        cmake --build "$build_dir" --parallel "$check_jobs" --target lightroot_rootfs
+        cmake --build "$build_dir" --parallel "$check_jobs" --target boot_image lightroot_rootfs qemu_disks
         python3 test/test_native_build.py --image "$build_dir/boot/cinux-boot.img"
         python3 test/test_native_gui.py --image "$build_dir/boot/cinux-boot.img"
         python3 test/test_persistence.py --image "$build_dir/boot/cinux-boot.img"

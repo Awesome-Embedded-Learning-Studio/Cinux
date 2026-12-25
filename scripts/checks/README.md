@@ -53,7 +53,9 @@ SMP 测试用一个有序记录数组保证“引导分配失败注入→AP 自�
 
 `test/ctest-baseline.json` 锁定已注册的套件及 CPU 腿；每格配置后检查，允许新增，删除/改名须显式更新基线。它不统计套件内部的断言数。机内 runner 同时检查退出码和至少一例通过、零失败的串口总结，拒绝空跑或失败数截断造成的假绿。CTest 的 `RESOURCE_LOCK` 保证并行调用 CTest 时机内测试仍串行。各 CI 格保留 CMake 配置、测试目录清单、CTest/串口日志及相应 GUI 截图。
 
-CI 固定 Ubuntu 24.04 和 GCC/G++ 14，并递归检出 Vesper 与 lightroot 两个子模块。KVM 任务先检查设备和 API，缺席即失败；GitHub 对嵌套虚拟化[不提供正式支持保证](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)，因此不能将某次 runner 的能力当作永久保证。native 使用固定 SHA-256 的 e2fsprogs 1.47.2，启用 libarchive 并实测 tar 装盘；Ubuntu 24.04 自带的 [mke2fs 1.47.0 仅支持目录输入](https://manpages.ubuntu.com/manpages/noble/man8/mke2fs.8.html)，不满足 lightroot 以 tar 装盘的路径。
+CI 固定 Ubuntu 24.04 和 GCC/G++ 14，并递归检出 Vesper 与 lightroot 两个子模块。KVM 任务先检查设备和 API，缺席即失败。GitHub 对嵌套虚拟化[不提供正式支持保证](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)，因此不能将某次 runner 的能力当作永久保证。
+
+kernel、ecosystem 和 native 都要用 lightroot 的开发卷。Ubuntu 24.04 自带的 [mke2fs 1.47.0 仅支持目录输入](https://manpages.ubuntu.com/manpages/noble/man8/mke2fs.8.html)，所以共用的 [setup-cinux](../../.github/actions/setup-cinux/action.yml) 会运行 [setup-mke2fs.sh](setup-mke2fs.sh)，校验 e2fsprogs 1.47.2 源码包的 SHA-256，启用 libarchive，再用一个小 tar 包实际写入并读回文件。仅运行 host 测试时不需要这一步。
 
 ASan 与 TSan 不能放在同一次构建，配置时同时开启会失败。Host sanitizer 选项不传给 boot、user 或 freestanding kernel；内核 UBSan 使用编译器 trap，无需链接宿主 sanitizer runtime。普通 shell 镜像与内核检查镜像均生成；涉及用户态交互的改动，还必须分别实弹验证对应镜像，自动模块测试不能代替该步骤。
 
@@ -69,7 +71,7 @@ lockdep 沿用 legacy 的锁顺序图思路，SpinLedger 记录 per-CPU 持锁�
 
 ```sh
 cmake -S . -B build
-cmake --build build --parallel 4 --target boot_image eco_img
+cmake --build build --parallel 4 --target test_guest
 python3 test/test_desktop.py
 ```
 
@@ -87,7 +89,7 @@ python3 test/test_desktop.py
 
 ```sh
 cmake -B build -S .
-cmake --build build --parallel 4 --target lightroot_rootfs
+cmake --build build --parallel 4 --target boot_image lightroot_rootfs qemu_disks
 python3 test/test_native_build.py
 python3 test/test_native_gui.py
 ```

@@ -1,9 +1,7 @@
 name: Cinux native build and persistence
 
-# Manual only. The native lane bakes a Buildroot volume and takes about an
-# hour, so it is not run on a schedule or on every push. The self-host cell
-# this workflow used to carry retired with the in-guest kernel build, and
-# run-cell no longer accepts that suite.
+# Manual only. Building Cinux inside the guest and checking persistence
+# takes about an hour, so it is not run on every push.
 on:
   workflow_dispatch:
 
@@ -31,10 +29,6 @@ jobs:
         with:
           kvm: 'true'
           cache-key: native-${{ matrix.checks }}
-      - name: Prepare tar-capable mke2fs for the native development volume
-        run: |
-          bash scripts/checks/setup-mke2fs.sh "$RUNNER_TEMP/cinux-e2fsprogs"
-          echo "$RUNNER_TEMP/cinux-e2fsprogs/sbin" >> "$GITHUB_PATH"
       - name: Run the native build cell
         env:
           CINUX_CHECK_JOBS: '4'

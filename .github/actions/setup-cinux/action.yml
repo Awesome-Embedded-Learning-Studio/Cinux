@@ -68,6 +68,15 @@ runs:
             os.close(descriptor)
         PY
 
+    # All guest jobs build the LightRoot volume. Ubuntu 24.04's mkfs.ext2
+    # accepts only directories for -d, while LightRoot passes a tar archive.
+    - name: Prepare tar-capable mke2fs for the development volume
+      if: inputs.kvm == 'true'
+      shell: bash
+      run: |
+        bash scripts/checks/setup-mke2fs.sh "$RUNNER_TEMP/cinux-e2fsprogs"
+        echo "$RUNNER_TEMP/cinux-e2fsprogs/sbin" >> "$GITHUB_PATH"
+
     - name: Show tool versions
       shell: bash
       run: |
